@@ -156,6 +156,21 @@ class CcusageExportTests(unittest.TestCase):
         self.assertEqual(results[f"{prev:%Y-%m}.json"], "frozen")
         self.assertEqual(json.loads(target.read_text(encoding="utf-8")), bigger)
 
+    def test_monthly_adds_a_new_day_to_a_larger_archive(self):
+        # The archive is larger overall but lacks the day the export brings
+        # (stub: 2026-10-01). Freezing must not throw that day away.
+        prev = date.today().replace(day=1) - timedelta(days=1)
+        target = self.data / f"{prev:%Y-%m}.json"
+        target.parent.mkdir(parents=True)
+        bigger = {"daily": [{"date": f"2026-09-{i:02d}", "totalCost": 5} for i in range(1, 4)]}
+        target.write_text(json.dumps(bigger), encoding="utf-8")
+        result = self.run_script("monthly")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        results = {e["file"]: e["result"] for e in self.read("monthly.last.json")["targets"]}
+        self.assertEqual(results[f"{prev:%Y-%m}.json"], "ok")
+        dates = [d["date"] for d in json.loads(target.read_text(encoding="utf-8"))["daily"]]
+        self.assertEqual(dates, ["2026-09-01", "2026-09-02", "2026-09-03", "2026-10-01"])
+
     def test_missing_ccusage_writes_last_with_empty_targets(self):
         dead = self.root / "not-there"
         result = self.run_script("daily", ccusage_bin=dead)

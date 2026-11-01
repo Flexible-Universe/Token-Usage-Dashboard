@@ -254,7 +254,7 @@ differently depending on the mode:
 |---|---|---|
 | `strict` | a regression is an error, the file stays as it is | the current month, which can only grow |
 | `merge` | the export is layered onto the existing file instead of replacing it | the rolling weekly window |
-| `freeze` | a regression means: the archive is more complete than what `ccusage` can still produce today. The file stays, the run counts as successful | completed previous months |
+| `freeze` | the export is merged into the archive day by day, the larger row of a day wins. If the export adds or enlarges no day, the file stays and the run counts as successful (`frozen`) | completed previous months |
 
 A regression can be allowed deliberately with `CCUSAGE_ALLOW_SHRINK=1`.
 
@@ -264,6 +264,14 @@ by `id`, sessions by `sessionId`, the later export wins. `bin/rtk-merge.py`
 does the same for the rtk days by `date` and additionally groups them by
 month. Both recompute an existing `totals` from the merged rows — otherwise
 the dashboard's plausibility check reports a discrepancy.
+
+**Merge completed months per day.** Claude Code deletes old JSONL files, so a
+fresh export of a past month is smaller for its first days than the archive,
+but it is the only source for activity after the last daily run of the
+month. `bin/ccusage-merge.py --keep-larger` therefore matches the days
+(`daily[]` by `period` or `date`, `projects` by project and `date`) and keeps
+the larger row of each day; a tie keeps the archive. Days only in the archive
+stay. Without any gain the script exits with code 4 and writes nothing.
 
 ### Overlap heals missed runs
 

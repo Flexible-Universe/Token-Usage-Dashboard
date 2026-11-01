@@ -42,6 +42,7 @@ import exportlib  # noqa: E402
 
 DEFAULT_LOOKBACK_DAYS = 14   # overlap: a missed run heals itself
 REGRESSION = 3               # exit code of ccusage-check.py for a regression
+UNCHANGED = 4                # exit code of ccusage-merge.py --keep-larger without gain
 MODES = ("daily", "weekly", "monthly")
 
 
@@ -65,9 +66,13 @@ class Exporter:
               replacing it. For the rolling weekly window, whose start moves
               on with every run and would otherwise take the day that fell
               out with it. The file can only grow.
-      freeze  A regression means the archive is more complete than what
-              ccusage still delivers today. The file stays, the run counts
-              as successful. For completed previous months.
+      freeze  For completed previous months. ccusage no longer sees the
+              JSONL files Claude Code has deleted, so the archive is often
+              more complete than a fresh export, except for days the archive
+              never got, such as the rest of the last day of the month. The
+              export is merged day by day, the larger row wins
+              (ccusage-merge.py --keep-larger). If nothing is gained, the
+              file stays and the run counts as successful ("frozen").
     """
 
     def __init__(self, ccusage: str, data_dir: Path, log: exportlib.RunLog, env: dict):
@@ -111,7 +116,7 @@ class Exporter:
                 self._record(rel, "failed")
                 return False
 
-            if policy == "merge":
+            if policy in ("merge", "freeze"):
                 try:
                     fd, merged = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
                     os.close(fd)
@@ -120,8 +125,13 @@ class Exporter:
                     self.log(f"FEHLER: temporaere Datei fuer {label} nicht angelegt -> {label} unveraendert")
                     self._record(rel, "failed")
                     return False
+                flags = ["--keep-larger"] if policy == "freeze" else []
                 result = self._run(exportlib.helper("ccusage-merge.py")
-                                   + [tmp, str(target), merged], subprocess.PIPE)
+                                   + [*flags, tmp, str(target), merged], subprocess.PIPE)
+                if result.returncode == UNCHANGED and policy == "freeze":
+                    self.log(f"EINGEFROREN: {label} unveraendert, das Archiv ist vollstaendiger")
+                    self._record(rel, "frozen")
+                    return True
                 if result.returncode != 0:
                     self.log(f"ABBRUCH: Zusammenfuehren fehlgeschlagen -> {label} unveraendert")
                     self._record(rel, "failed")

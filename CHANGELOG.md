@@ -31,6 +31,12 @@ versioning according to [SemVer](https://semver.org/).
 
 ### Fixed
 
+- The last day of a month no longer goes missing. Once Claude Code had
+  deleted older JSONL files, the export of the completed month was smaller
+  than the archive and was discarded as a whole, including the activity
+  after the last daily run of the month. The export is now merged into the
+  archive day by day; the larger value of a day wins, days only in the
+  archive stay. The fix takes effect after `install.py --force`.
 - The date range for "all months" and the start of a custom range begin
   at the first exported day instead of a fixed 01.05.2026. Before the
   first export the range starts today.
