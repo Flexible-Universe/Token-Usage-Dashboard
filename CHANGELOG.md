@@ -5,6 +5,8 @@ versioning according to [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-01
+
 ### Added
 
 - The footer shows the running version: a release plainly, a clone with the
