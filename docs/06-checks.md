@@ -77,6 +77,7 @@ frontend looks the key up in the active catalogue (`static/i18n/de.js` or
 | `check.export.future_timestamp` | `job`, `timestamp` | `warn` | `sources.py` |
 | `check.export.never_logged` | `job` | `info` | `sources.py` |
 | `check.export.status_missing` | — | `info` | `sources.py` |
+| `check.export.target_empty` | `job`, `lastSuccess`, `files` | `info` | `sources.py` |
 
 `source.file.unreadable` occurs in both modules: `loader.py` emits it for a
 monthly file, `sources.py` for one of the extra sources. The two mismatch
@@ -234,6 +235,10 @@ Further findings, independent of the age:
   rules on that `ok` in force, so `gap_risk` and `overdue` still appear.
 - `check.export.never_logged` (`info`) when `status/` exists but has no file
   for the job.
+- `check.export.target_empty` (`info`) when the last success lists targets
+  with result `empty`: ccusage returned no records for them and the files
+  were not created. It changes neither the state nor the cause of the job;
+  it only keeps the skipped target from looking like a written one.
 - `check.export.status_missing` (`info`) when `status/` does not exist at all.
   One message replaces the per-job ones, and every job has state `unknown`.
   `install.py --demo` deliberately does not create `status/`, so the demo
@@ -275,6 +280,7 @@ run), `agents`, `kreuzpruefung` (cross-check), `rtk`, `export`.
 | `check.export.success_unrecorded` | the run succeeded (exit code 0), but `<job>.ok.json` is missing, damaged or older than `<job>.last.json` | look at `logs/<job>.log`; repeat the run |
 | `check.export.future_timestamp` | the clock ran ahead, or the status file was edited | check the system clock; repeat the run |
 | `check.export.never_logged` | the job has not run since `status/` exists | wait for the next run or trigger it by hand |
+| `check.export.target_empty` | ccusage had no usage for the period yet, typically the new month at the daily run on the 1st | nothing; the file appears with the first run after the first usage |
 | `check.export.status_missing` | installation predates the status files, or demo mode | existing installations: `./install.sh --force` (`install.cmd --force` on Windows), see [chapter 7](07-installation.md) |
 | `source.status.bad_file.<rule>` | status file damaged or hand-edited | repeat the run; it rewrites the file |
 

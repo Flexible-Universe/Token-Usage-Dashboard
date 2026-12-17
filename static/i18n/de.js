@@ -73,6 +73,7 @@ window.I18N.de = {
     "check.export.success_unrecorded": "Export {job}: der letzte Lauf am {lastAttempt:moment} endete erfolgreich, aber {job}.ok.json fehlt, ist ungueltig oder aelter. Bewertet wird nur der letzte gueltig protokollierte Erfolg.",
     "check.export.future_timestamp": "Export {job}: der Zeitstempel {timestamp:moment} liegt in der Zukunft. Uhr und Statusdatei pruefen.",
     "check.export.never_logged": "Export {job}: es ist noch kein Lauf protokolliert.",
+    "check.export.target_empty": "Export {job}: beim letzten erfolgreichen Lauf am {lastSuccess:moment} lieferte ccusage fuer {files:list} noch keine Datensaetze; die Dateien wurden nicht angelegt.",
     "check.export.status_missing": "Das Verzeichnis status/ fehlt, ob die Exporte laufen, ist unbekannt.",
     "range.no_data": "Fuer diese Auswertung liegen keine Daten vor.",
     "range.empty": "Fuer den gewaehlten Zeitraum liegen keine Daten vor. Vorhanden sind nur Daten von {first:date} bis {last:date}.",

@@ -46,6 +46,12 @@ class ExportStatusTests(unittest.TestCase):
             "targets": [{"file": "blocks/a.json", "result": "ok"},
                         {"file": "sessions/b.json", "result": "frozen"}]})
 
+    def test_empty_is_a_valid_result(self):
+        done = run(self.dir, "--target", "2026-12.json=empty")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.read("daily.ok.json")["targets"],
+                         [{"file": "2026-12.json", "result": "empty"}])
+
     def test_failure_leaves_existing_ok_untouched(self):
         self.assertEqual(run(self.dir).returncode, 0)
         old = (self.dir / "daily.ok.json").read_bytes()

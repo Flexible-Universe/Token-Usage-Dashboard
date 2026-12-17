@@ -73,6 +73,7 @@ window.I18N.en = {
     "check.export.success_unrecorded": "Export {job}: the last run on {lastAttempt:moment} ended successfully, but {job}.ok.json is missing, invalid or older. Only the last validly recorded success is evaluated.",
     "check.export.future_timestamp": "Export {job}: the timestamp {timestamp:moment} is in the future. Check the clock and the status file.",
     "check.export.never_logged": "Export {job}: no run has been logged yet.",
+    "check.export.target_empty": "Export {job}: in the last successful run on {lastSuccess:moment} ccusage returned no records yet for {files:list}; the files were not created.",
     "check.export.status_missing": "The status/ directory is missing, so it is unknown whether the exports run.",
     "range.no_data": "No data is available for this view.",
     "range.empty": "No data is available for the selected period. Data exists only from {first:date} to {last:date}.",

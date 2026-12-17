@@ -43,6 +43,7 @@ import exportlib  # noqa: E402
 DEFAULT_LOOKBACK_DAYS = 14   # overlap: a missed run heals itself
 REGRESSION = 3               # exit code of ccusage-check.py for a regression
 UNCHANGED = 4                # exit code of ccusage-merge.py --keep-larger without gain
+EMPTY = 5                    # exit code of ccusage-check.py for an export without records
 MODES = ("daily", "weekly", "monthly")
 
 
@@ -73,6 +74,11 @@ class Exporter:
               export is merged day by day, the larger row wins
               (ccusage-merge.py --keep-larger). If nothing is gained, the
               file stays and the run counts as successful ("frozen").
+
+    For every policy, an export without records for a target that does not
+    exist yet is not written: the result is "empty" and the run counts as
+    successful. This is the new month before its first usage. Over an
+    existing file an empty export stays "aborted" (danger 1).
     """
 
     def __init__(self, ccusage: str, data_dir: Path, log: exportlib.RunLog, env: dict):
@@ -115,6 +121,16 @@ class Exporter:
                 self.log(f"FEHLER: 'ccusage {' '.join(args)}' schlug fehl -> {label} unveraendert")
                 self._record(rel, "failed")
                 return False
+
+            # Checked on the raw export, before merge and freeze: with no
+            # archive ccusage-merge.py would pass the empty export on unchanged.
+            if not target.exists():
+                check = self._run(exportlib.helper("ccusage-check.py") + [tmp, str(target)],
+                                  subprocess.PIPE)
+                if check.returncode == EMPTY:
+                    self.log(f"LEER: {label} noch ohne Datensaetze, nicht angelegt")
+                    self._record(rel, "empty")
+                    return True
 
             if policy in ("merge", "freeze"):
                 try:

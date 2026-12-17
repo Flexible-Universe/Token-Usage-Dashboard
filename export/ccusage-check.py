@@ -13,8 +13,14 @@
 Beendet sich mit 0, wenn der Export uebernommen werden darf, und schreibt eine
 kurze Bilanz nach stdout. Andernfalls mit Begruendung auf stderr:
 
-    1  Export unbrauchbar (kaputtes JSON, keine Datensaetze)
+    1  Export unbrauchbar (kaputtes JSON, Wurzel kein Objekt, unlesbar)
     3  RUECKSCHRITT -- der Export enthaelt weniger als die bestehende Datei
+    5  LEER -- gueltiges JSON, aber keine Datensaetze
+
+An empty export is valid JSON for a range without usage, for example the new
+month at 04:00 on the 1st. It has its own code so the caller can skip a target
+that does not exist yet instead of failing; over an existing file it is still
+rejected, like any other export that would delete data.
 
 Die Trennung erlaubt dem Aufrufer, einen Rueckschritt je nach Lauf anders zu
 bewerten: der Monatslauf betrachtet ihn als eingefrorenen Zeitraum und damit
@@ -26,6 +32,11 @@ import sys
 
 TOLERANZ = 0.999  # Rundungsdifferenzen zwischen ccusage-Laeufen zulassen
 RUECKSCHRITT = 3  # eigener Exit-Code, siehe Modulkopf
+LEER = 5          # exit code for an export without records, see module header
+
+
+class LeerError(ValueError):
+    """The export is valid JSON but holds no records."""
 
 
 def bilanz(pfad):
@@ -47,7 +58,7 @@ def bilanz(pfad):
                 zeilen.extend(eintraege)
 
     if not zeilen:
-        raise ValueError("keine Datensaetze enthalten")
+        raise LeerError("keine Datensaetze enthalten")
 
     kosten = 0.0
     for z in zeilen:
@@ -70,6 +81,9 @@ def main():
 
     try:
         n_zeilen, n_kosten = bilanz(neu_pfad)
+    except LeerError as fehler:
+        print(f"Export leer: {fehler}", file=sys.stderr)
+        sys.exit(LEER)
     except (ValueError, json.JSONDecodeError, OSError) as fehler:
         sys.exit(f"Export unbrauchbar: {fehler}")
 

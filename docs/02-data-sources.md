@@ -194,8 +194,11 @@ the file exists for.
 - Timestamps are ISO-8601 UTC in exactly the form `YYYY-MM-DDTHH:MM:SSZ`.
 - `file` in `targets` is the path relative to the data directory, for example
   `2026-10.json`, `projects/2026-10.json`, `blocks/2026-W40.json`.
-- `result` is `ok`, `frozen`, `aborted` or `failed`. `frozen` counts as a
-  success, as everywhere in the export chain.
+- `result` is `ok`, `frozen`, `empty`, `aborted` or `failed`. `frozen` and
+  `empty` count as a success, as everywhere in the export chain. `empty`
+  means ccusage returned valid JSON without records for a target that does
+  not exist yet, typically the new month before its first usage; the file
+  is not created.
 - `rtk` has a single target, `rtk/`, because `rtk-merge.py` does not name the
   monthly files it writes in a machine-readable way. `targets` is empty when
   a run aborted before reaching any target.
@@ -257,6 +260,13 @@ differently depending on the mode:
 | `freeze` | the export is merged into the archive day by day, the larger row of a day wins. If the export adds or enlarges no day, the file stays and the run counts as successful (`frozen`) | completed previous months |
 
 A regression can be allowed deliberately with `CCUSAGE_ALLOW_SHRINK=1`.
+
+**Empty export.** An export with valid JSON but no records (exit code 5 of
+`ccusage-check.py`, separate from 1 for broken JSON) is only accepted when
+the target does not exist yet: nothing is written, the log shows `LEER`
+and the target counts as `empty`, a success. This happens on the 1st of
+every month, when the daily run at 04:00 exports a month without usage.
+Over an existing file an empty export stays `aborted`, under every rule.
 
 **Merge instead of replace.** `bin/ccusage-merge.py` layers the fresh export
 onto the existing file and deduplicates exactly as the dashboard does: blocks

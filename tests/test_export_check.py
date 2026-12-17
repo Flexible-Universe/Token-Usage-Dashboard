@@ -509,6 +509,34 @@ class LastAttemptTests(unittest.TestCase):
         self.assertEqual(entry["lastExitCode"], 1)
         self.assertAlmostEqual(entry["ageHours"], 20.0, places=1)
 
+    def test_empty_targets_of_the_last_success_are_an_info(self):
+        success = NOW - timedelta(hours=2)
+        data = record("daily", success, 0, targets=[
+            {"file": "2026-10.json", "result": "empty"},
+            {"file": "projects/2026-10.json", "result": "empty"},
+            {"file": "2026-09.json", "result": "ok"}])
+        write(self.dir, "daily.ok.json", data)
+        write(self.dir, "daily.last.json", data)
+        issues, exports = evaluate(self.dir, rtk_present=False)
+        self.assertEqual(codes(issues), [("check.export.target_empty", "daily")])
+        self.assertEqual(issues[0]["level"], "info")
+        self.assertEqual(issues[0]["params"], {
+            "job": "daily", "lastSuccess": stamp(success),
+            "files": ["2026-10.json", "projects/2026-10.json"]})
+        # Nothing went wrong: the job itself stays ok.
+        self.assertEqual(exports[0]["state"], "ok")
+        self.assertIsNone(exports[0]["cause"])
+
+    def test_empty_targets_of_a_failed_last_run_are_not_failures(self):
+        attempt = NOW - timedelta(hours=2)
+        write(self.dir, "daily.ok.json", ok_record("daily", NOW - timedelta(hours=20)))
+        write(self.dir, "daily.last.json", record("daily", attempt, 1, targets=[
+            {"file": "2026-10.json", "result": "aborted"},
+            {"file": "projects/2026-10.json", "result": "empty"}]))
+        issues, _ = evaluate(self.dir, rtk_present=False)
+        self.assertEqual(codes(issues), [("check.export.last_failed", "daily")])
+        self.assertEqual(issues[0]["params"]["files"], ["2026-10.json"])
+
     def test_old_failure_before_a_success_is_ignored(self):
         write(self.dir, "daily.ok.json", ok_record("daily", self.fresh))
         write(self.dir, "daily.last.json", record(

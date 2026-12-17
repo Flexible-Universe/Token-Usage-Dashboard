@@ -65,8 +65,10 @@ block, so an abort is recorded too:
   `YYYY-MM-DDTHH:MM:SSZ` in UTC, `exitCode`, `targets` and, for `weekly`
   only, `lookbackDays`.
 - `targets` lists the files with `file` (path relative to the data
-  directory) and `result` (`ok`, `frozen`, `aborted` or `failed`). `rtk`
-  has the single target `rtk/`.
+  directory) and `result` (`ok`, `frozen`, `empty`, `aborted` or `failed`).
+  `empty` is a target that does not exist yet and for which ccusage returned
+  no records, so it was not created; it counts as a success. `rtk` has the
+  single target `rtk/`.
 - The helper validates its input and exits with code 2 before writing
   anything. A failure of the helper never changes the exit code of the run.
 
@@ -153,7 +155,9 @@ exactly as the installer did.
 One file per job under `<data>/logs/`: `daily.log`, `weekly.log`,
 `monthly.log`, `rtk.log`, each trimmed to the last 2000 lines. The messages
 are German. A line `ABBRUCH` ("aborted") always means: the target file was
-left unchanged. Besides these, the scheduler's own output lands in
+left unchanged. A line `LEER` ("empty") means: ccusage returned no records
+for a target that does not exist yet, so it was not created; the run still
+succeeds. Besides these, the scheduler's own output lands in
 `launchd-<job>.out`/`.err` (macOS), `systemd-<job>.out`/`.err` (systemd) or
 `cron-<job>.out` (cron). The Windows jobs run under `pythonw.exe`, which has
 no console; everything a run has to say is in its own log.

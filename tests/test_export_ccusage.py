@@ -19,7 +19,8 @@ SCRIPT = BASE_DIR / "export" / "ccusage-export.py"
 
 # Answers depend on the arguments, because ccusage-check.py rejects an export
 # without records and the script would otherwise abort before "ok". Every
-# call is appended to calls.log next to the stub.
+# call is appended to calls.log next to the stub. STUB_EMPTY lists argument
+# values (comma separated) whose calls answer with an export without records.
 STUB = """import os, sys
 from pathlib import Path
 args = " ".join(sys.argv[1:])
@@ -27,6 +28,11 @@ with open(Path(__file__).with_name("calls.log"), "a", encoding="utf-8") as fh:
     fh.write(args + "\\n")
 if os.environ.get("STUB_FAIL"):
     sys.exit(1)
+empty = os.environ.get("STUB_EMPTY")
+if empty and any(word in empty.split(",") for word in sys.argv[1:]):
+    # What ccusage prints for a range without usage: valid JSON, no records.
+    print('{"daily": [], "projects": {}, "totals": {"totalCost": 0}}')
+    sys.exit(0)
 if args.startswith("claude daily"):
     print('{"projects": {"p": [{"date": "2026-10-01", "totalCost": 1}]}}')
 elif args.startswith("claude session"):
@@ -148,7 +154,10 @@ class CcusageExportTests(unittest.TestCase):
         prev = date.today().replace(day=1) - timedelta(days=1)
         target = self.data / f"{prev:%Y-%m}.json"
         target.parent.mkdir(parents=True)
-        bigger = {"daily": [{"date": f"{prev:%Y-%m}-0{i}", "totalCost": 5} for i in range(1, 4)]}
+        # The archive must hold the stub's fixed day with more usage, or the
+        # export adds a day and the result depends on the current month.
+        days = sorted({f"{prev:%Y-%m}-0{i}" for i in range(1, 4)} | {"2026-10-01"})
+        bigger = {"daily": [{"date": day, "totalCost": 5} for day in days]}
         target.write_text(json.dumps(bigger), encoding="utf-8")
         result = self.run_script("monthly")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -219,8 +228,8 @@ class CcusageExportInProcessTests(unittest.TestCase):
         self.stub = make_stub(self.root / "stubbin", "ccusage", STUB)
         self.module = load_script()
 
-    def run_main(self, *args, today=None):
-        env = scheduler_env(self.root, CCUSAGE_BIN=str(self.stub))
+    def run_main(self, *args, today=None, **extra_env):
+        env = scheduler_env(self.root, CCUSAGE_BIN=str(self.stub), **extra_env)
         env["PATH"] = os.environ.get("PATH", "")
         with mock.patch.dict(os.environ, env, clear=False):
             return self.module.main([*args, "--data-dir", str(self.data)], today=today)
@@ -254,6 +263,52 @@ class CcusageExportInProcessTests(unittest.TestCase):
         self.assertIn("daily --json --by-agent -s 2026-02-01 -u 2026-02-28", calls)
         self.assertIn("claude daily --json -i -s 20260201 -u 20260228", calls)
 
+    def results(self, job="daily"):
+        last = json.loads((self.data / "status" / f"{job}.last.json")
+                          .read_text(encoding="utf-8"))
+        return {e["file"]: e["result"] for e in last["targets"]}
+
+    def test_empty_new_month_is_not_created_and_counts_as_success(self):
+        # 04:00 on the 1st: ccusage has no records for December yet.
+        code = self.run_main("daily", today=date(2026, 12, 1),
+                             STUB_EMPTY="2026-12-01,20261201")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.results(), {
+            "2026-12.json": "empty", "projects/2026-12.json": "empty",
+            "2026-11.json": "ok", "projects/2026-11.json": "ok"})
+        self.assertFalse((self.data / "2026-12.json").exists())
+        self.assertFalse((self.data / "projects" / "2026-12.json").exists())
+        self.assertTrue((self.data / "status" / "daily.ok.json").is_file())
+        log = (self.data / "logs" / "daily.log").read_text(encoding="utf-8")
+        self.assertIn("LEER: data/2026-12.json", log)
+        self.assertIn("LEER: projects/2026-12.json", log)
+        self.assertNotIn("ABBRUCH", log)
+
+    def test_empty_export_over_an_existing_file_still_aborts(self):
+        target = self.data / "2026-12.json"
+        target.parent.mkdir(parents=True)
+        kept = {"daily": [{"date": "2026-12-01", "totalCost": 3}]}
+        target.write_text(json.dumps(kept), encoding="utf-8")
+        code = self.run_main("daily", today=date(2026, 12, 5),
+                             STUB_EMPTY="2026-12-01,20261201")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), kept)
+        results = self.results()
+        self.assertEqual(results["2026-12.json"], "aborted")
+        self.assertEqual(results["projects/2026-12.json"], "empty")
+
+    def test_empty_export_without_archive_is_empty_for_merge_and_freeze(self):
+        # The guard sits before the merge: ccusage-merge.py would otherwise
+        # write the empty export as a new file or fail the check afterwards.
+        self.assertEqual(self.run_main("weekly", today=date(2026, 12, 1),
+                                       STUB_EMPTY="20261117"), 0)
+        self.assertEqual(set(self.results("weekly").values()), {"empty"})
+        self.assertEqual(list((self.data / "blocks").glob("*.json")), [])
+        self.assertEqual(self.run_main("monthly", today=date(2026, 12, 1),
+                                       STUB_EMPTY="2026-11-01,20261101"), 0)
+        self.assertEqual(set(self.results("monthly").values()), {"empty"})
+        self.assertFalse((self.data / "2026-11.json").exists())
+
     def test_later_days_export_only_the_current_month(self):
         self.run_main("daily", today=date(2026, 3, 4))
         calls = (self.root / "stubbin" / "calls.log").read_text(encoding="utf-8")
@@ -274,3 +329,41 @@ class CcusageExportInProcessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+CHECK = BASE_DIR / "export" / "ccusage-check.py"
+
+
+class CcusageCheckTests(unittest.TestCase):
+    """Exit codes of export/ccusage-check.py."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    def check(self, new: str, existing: str | None = None):
+        new_path = self.root / "new.json"
+        new_path.write_text(new, encoding="utf-8")
+        old_path = self.root / "old.json"
+        if existing is not None:
+            old_path.write_text(existing, encoding="utf-8")
+        return subprocess.run([sys.executable, str(CHECK), str(new_path), str(old_path)],
+                              capture_output=True, text=True)
+
+    def test_valid_export_without_records_has_its_own_exit_code(self):
+        result = self.check('{"daily": [], "totals": {"totalCost": 0}}')
+        self.assertEqual(result.returncode, 5, result.stderr)
+        self.assertIn("keine Datensaetze", result.stderr)
+
+    def test_empty_export_over_an_existing_file_is_also_empty(self):
+        result = self.check('{"projects": {}}', '{"daily": [{"totalCost": 1}]}')
+        self.assertEqual(result.returncode, 5)
+
+    def test_broken_json_stays_exit_1(self):
+        self.assertEqual(self.check('{"daily": [').returncode, 1)
+        self.assertEqual(self.check('[]').returncode, 1)
+
+    def test_export_with_records_passes(self):
+        result = self.check('{"daily": [{"totalCost": 1}]}')
+        self.assertEqual(result.returncode, 0, result.stderr)

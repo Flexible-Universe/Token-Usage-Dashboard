@@ -26,7 +26,7 @@ import tempfile
 from datetime import datetime
 
 JOBS = ("daily", "weekly", "monthly", "rtk")
-RESULTS = ("ok", "frozen", "aborted", "failed")
+RESULTS = ("ok", "frozen", "empty", "aborted", "failed")
 TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 

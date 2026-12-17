@@ -79,6 +79,7 @@ MESSAGE_CODES = frozenset({
     "check.export.future_timestamp",
     "check.export.never_logged",
     "check.export.status_missing",
+    "check.export.target_empty",
 })
 WEEK_FILE_RE = re.compile(r"^(\d{4})-W(\d{2})\.json$")
 
@@ -536,7 +537,7 @@ def load_extras(directory: Path) -> dict:
 EXPORT_JOBS = ("daily", "weekly", "monthly", "rtk")
 _STATUS_STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _STATUS_STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
-_TARGET_RESULTS = frozenset({"ok", "frozen", "aborted", "failed"})
+_TARGET_RESULTS = frozenset({"ok", "frozen", "empty", "aborted", "failed"})
 
 
 def _status_moment(value) -> _datetime | None:
@@ -991,7 +992,15 @@ def _evaluate_job(job: str, entry: dict, now: _datetime) -> tuple[list, dict]:
                       attempt)
     row["state"] = found.state()
     row["cause"] = found.cause()
-    return found.issues, row
+    issues = found.issues
+    empty = [t["file"] for t in ok["targets"] if t["result"] == "empty"] if ok else []
+    if empty:
+        # A skipped target is reported, but it is no fault: kept out of
+        # _JobFindings so it changes neither state nor cause.
+        issues = issues + [_export_issue("info", "check.export.target_empty", job,
+                                         {"lastSuccess": ok["finishedAt"],
+                                          "files": empty})]
+    return issues, row
 
 
 def check_export_status(status: dict, now: _datetime) -> tuple:

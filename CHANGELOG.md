@@ -5,6 +5,17 @@ versioning according to [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The daily export no longer fails on the 1st of a month just because
+  ccusage has no records for the new month yet. A target that does not
+  exist yet and gets an empty export is not created; the run succeeds, the
+  log shows `LEER`, the status names the target `empty` and the dashboard
+  shows an info instead of the warning `check.export.last_failed`. An
+  empty export over an existing file is still rejected. Existing
+  installations get the fix with `./install.sh --force` (`install.cmd
+  --force` on Windows).
+
 ## [1.2.0] - 2026-11-01
 
 ### Added
