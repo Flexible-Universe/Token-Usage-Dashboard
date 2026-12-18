@@ -7,3 +7,6 @@ config.toml
 sample-data/
 dist/
 .sonar/
+coverage.xml
+.coverage
+htmlcov/
