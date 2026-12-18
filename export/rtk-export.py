@@ -32,7 +32,7 @@ import exportlib  # noqa: E402
 def _probe_is_json(raw: bytes) -> bool:
     try:
         json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except ValueError:
         return False
     return True
 
@@ -41,7 +41,7 @@ def _has_daily(path: str) -> bool:
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, ValueError):
         return False
     return isinstance(data, dict) and isinstance(data.get("daily"), list)
 

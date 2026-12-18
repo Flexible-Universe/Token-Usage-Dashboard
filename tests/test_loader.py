@@ -4,6 +4,8 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from tests.helpers import breakdown, new_day, old_day, write_month  # noqa: F401
 
@@ -387,6 +389,125 @@ class AgentBreakdownTests(unittest.TestCase):
                                    [breakdown("claude-opus-5", 1, 2, 3, 4, 5.0)])])
         day = loader.normalize_day(raw, "2026-09.json")
         self.assertEqual(day["agents"], ["claude"])
+
+
+class DefaultDataDirectoryTests(unittest.TestCase):
+    """The default must match export/exportlib on every platform."""
+
+    def test_windows_uses_localappdata(self):
+        fake_os = SimpleNamespace(name="nt", environ={"LOCALAPPDATA": "/appdata"})
+        with mock.patch.object(loader, "os", fake_os):
+            self.assertEqual(loader.default_data_directory(),
+                             str(Path("/appdata") / "Claude-Code-Usage"))
+
+    def test_windows_without_localappdata_falls_back_to_home(self):
+        fake_os = SimpleNamespace(name="nt", environ={})
+        with mock.patch.object(loader, "os", fake_os):
+            self.assertEqual(
+                loader.default_data_directory(),
+                str(Path.home() / "AppData" / "Local" / "Claude-Code-Usage"))
+
+    def test_linux_honours_xdg_data_home(self):
+        fake_os = SimpleNamespace(name="posix", environ={"XDG_DATA_HOME": "/xdg"})
+        with mock.patch.object(loader, "os", fake_os), \
+                mock.patch.object(loader, "sys", SimpleNamespace(platform="linux")):
+            self.assertEqual(loader.default_data_directory(),
+                             str(Path("/xdg") / "claude-code-usage"))
+
+    def test_linux_without_xdg_uses_local_share(self):
+        fake_os = SimpleNamespace(name="posix", environ={})
+        with mock.patch.object(loader, "os", fake_os), \
+                mock.patch.object(loader, "sys", SimpleNamespace(platform="linux")):
+            self.assertEqual(loader.default_data_directory(),
+                             "~/.local/share/claude-code-usage")
+
+
+class ConfigEdgeTests(TempDirCase):
+    def test_non_bool_open_browser_is_coerced(self):
+        path = self.tmp / "config.toml"
+        path.write_text("[server]\nopen_browser = 0\n", encoding="utf-8")
+        config, _ = loader.load_config(path)
+        self.assertIs(config["server"]["open_browser"], False)
+        path.write_text("[server]\nopen_browser = 1\n", encoding="utf-8")
+        config, _ = loader.load_config(path)
+        self.assertIs(config["server"]["open_browser"], True)
+
+    def test_unreadable_config_is_config_error(self):
+        path = self.tmp / "config.toml"
+        path.mkdir()
+        with self.assertRaises(loader.ConfigError) as ctx:
+            loader.load_config(path)
+        self.assertIn(str(path), str(ctx.exception))
+
+    def test_non_table_toml_result_is_config_error(self):
+        path = self.tmp / "config.toml"
+        path.write_text("", encoding="utf-8")
+        with mock.patch.object(loader.tomllib, "load", return_value=[]), \
+                self.assertRaises(loader.ConfigError):
+            loader.load_config(path)
+
+    def test_section_that_is_no_table_is_ignored_with_note(self):
+        path = self.tmp / "config.toml"
+        path.write_text('data = "flach"\n[server]\nport = 8123\n', encoding="utf-8")
+        config, notes = loader.load_config(path)
+        self.assertEqual(config["data"], loader.DEFAULT_CONFIG["data"])
+        self.assertEqual(config["server"]["port"], 8123)
+        self.assertTrue(any("[data]" in note for note in notes))
+
+    def test_find_month_files_without_directory_is_empty(self):
+        self.assertEqual(loader.find_month_files(self.tmp / "fehlt"), [])
+
+
+class ConversionTests(unittest.TestCase):
+    def test_as_int_rejects_non_numbers(self):
+        self.assertEqual(loader._as_int("abc"), 0)
+        self.assertEqual(loader._as_int([1]), 0)
+        self.assertEqual(loader._as_int("12.6"), 13)
+
+    def test_as_float_rejects_non_numbers(self):
+        self.assertEqual(loader._as_float(None), 0.0)
+        self.assertEqual(loader._as_float(True), 0.0)
+        self.assertEqual(loader._as_float("abc"), 0.0)
+        self.assertEqual(loader._as_float({}), 0.0)
+        self.assertEqual(loader._as_float("1.25"), 1.25)
+
+
+class NormalizeDayEdgeTests(unittest.TestCase):
+    def test_non_object_is_rejected(self):
+        self.assertIsNone(loader.normalize_day(["2026-05-01"], "2026-05.json"))
+
+    def test_impossible_date_is_rejected(self):
+        self.assertIsNone(loader.normalize_day({"date": "2026-13-45"}, "2026-05.json"))
+
+    def test_missing_breakdowns_and_models_give_empty_lists(self):
+        day = loader.normalize_day({"date": "2026-05-01", "modelBreakdowns": "x"},
+                                   "2026-05.json")
+        self.assertEqual(day["modelBreakdowns"], [])
+        self.assertEqual(day["modelsUsed"], [])
+
+    def test_models_used_falls_back_to_breakdown_names(self):
+        raw = old_day("2026-05-01", [breakdown("claude-opus-5", 1, 1, 1, 1, 0.1),
+                                     breakdown("gpt-5.6-sol", 1, 1, 1, 1, 0.1)])
+        del raw["modelsUsed"]
+        day = loader.normalize_day(raw, "2026-05.json")
+        self.assertEqual(day["modelsUsed"], ["claude-opus-5", "gpt-5.6-sol"])
+
+
+class FileTokenMismatchTests(TempDirCase):
+    def test_token_field_mismatch_names_field_with_raw_values(self):
+        days = [old_day("2026-05-01", [breakdown("claude-opus-5", 1, 10, 100, 1000, 1.5)])]
+        totals = {
+            "inputTokens": 1, "outputTokens": 12, "cacheCreationTokens": 100,
+            "cacheReadTokens": 1000, "totalTokens": 1111, "totalCost": 1.5,
+        }
+        write_month(self.tmp, "2026-05", days, totals=totals)
+        health = loader.check_plausibility(loader.load_directory(self.tmp))
+        self.assertFalse(health["fileChecks"][0]["ok"])
+        mismatches = [i for i in health["issues"]
+                      if i["code"] == "check.file.field_mismatch"]
+        self.assertEqual([i["params"] for i in mismatches],
+                         [{"field": "outputTokens", "summed": 10, "total": 12}])
+        self.assertEqual(mismatches[0]["key"], "2026-05.json")
 
 
 if __name__ == "__main__":

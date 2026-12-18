@@ -83,7 +83,8 @@ def schreibe_monat(zielverzeichnis, monat, tage):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"days": tage}, fh, ensure_ascii=False)
-        os.chmod(tmp, 0o644)  # tempfile.mkstemp legt mit 0600 an, die anderen Datendateien sind 0644
+        # mkstemp creates 0600; the other data files are 0644.
+        os.chmod(tmp, 0o644)  # NOSONAR
         os.replace(tmp, ziel)
     except BaseException:
         os.unlink(tmp)
@@ -97,7 +98,7 @@ def main():
 
     try:
         neue_tage = lade_export(gain_pfad)
-    except (ValueError, json.JSONDecodeError, OSError) as fehler:
+    except (ValueError, OSError) as fehler:
         sys.exit(f"Export unbrauchbar: {fehler}")
 
     os.makedirs(zielverzeichnis, exist_ok=True)
@@ -114,7 +115,7 @@ def main():
         ziel = os.path.join(zielverzeichnis, f"{monat}.json")
         try:
             alte_tage = lade_bestehend(ziel)
-        except (ValueError, json.JSONDecodeError, OSError) as fehler:
+        except (ValueError, OSError) as fehler:
             sys.exit(f"bestehende Datei {ziel} unlesbar: {fehler}")
         tage = zusammenfuehren(alte_tage, nach_monat[monat])
         gemischt[monat] = tage

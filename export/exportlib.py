@@ -31,6 +31,8 @@ IS_WINDOWS = os.name == "nt"
 IS_MACOS = sys.platform == "darwin"
 
 LOG_KEEP_LINES = 2000
+USER_LOCAL = ".local"
+USR_LOCAL_BIN = "/usr/local/bin"
 
 
 def default_data_dir() -> Path:
@@ -46,7 +48,7 @@ def default_data_dir() -> Path:
         return Path(base) / "Claude-Code-Usage"
     if IS_MACOS:
         return home / "Library" / "Application Support" / "Claude-Code-Usage"
-    base = os.environ.get("XDG_DATA_HOME") or str(home / ".local" / "share")
+    base = os.environ.get("XDG_DATA_HOME") or str(home / USER_LOCAL / "share")
     return Path(base) / "claude-code-usage"
 
 
@@ -85,11 +87,11 @@ def ccusage_search_dirs() -> list[str]:
     dirs = sorted(glob.glob(str(home / ".nvm" / "versions" / "node" / "*" / "bin")),
                   reverse=True)
     dirs += [str(home / ".volta" / "bin"), str(home / ".bun" / "bin"),
-             str(home / ".npm-global" / "bin"), str(home / ".local" / "bin")]
+             str(home / ".npm-global" / "bin"), str(home / USER_LOCAL / "bin")]
     if IS_MACOS:
-        dirs += ["/opt/homebrew/bin", "/usr/local/bin"]
+        dirs += ["/opt/homebrew/bin", USR_LOCAL_BIN]
     else:
-        dirs += ["/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin", "/usr/bin"]
+        dirs += [USR_LOCAL_BIN, "/home/linuxbrew/.linuxbrew/bin", "/usr/bin"]
     return dirs
 
 
@@ -103,8 +105,8 @@ def rtk_search_dirs() -> list[str]:
     if IS_WINDOWS:
         return [cargo]
     if IS_MACOS:
-        return ["/opt/homebrew/bin", "/usr/local/bin", cargo, str(home / ".local" / "bin")]
-    return [cargo, str(home / ".local" / "bin"), "/usr/local/bin",
+        return ["/opt/homebrew/bin", USR_LOCAL_BIN, cargo, str(home / USER_LOCAL / "bin")]
+    return [cargo, str(home / USER_LOCAL / "bin"), USR_LOCAL_BIN,
             "/home/linuxbrew/.linuxbrew/bin"]
 
 

@@ -188,6 +188,20 @@ def summiere(zeilen):
     return totals
 
 
+def _zeilenweise(neu, alt, schluessel, feld):
+    """Merge the record list under schluessel and recompute the totals."""
+    ergebnis = dict(neu)
+    alt_zeilen = alt.get(schluessel) if isinstance(alt.get(schluessel), list) else []
+    zeilen = zusammenfuehren(alt_zeilen, neu[schluessel], feld)
+    ergebnis[schluessel] = zeilen
+    if isinstance(neu.get("totals"), dict) or isinstance(alt.get("totals"), dict):
+        ergebnis["totals"] = summiere(zeilen)
+    uebernommen = len(zeilen) - len(neu[schluessel])
+    print(f"{len(neu[schluessel])} exportiert, {uebernommen} aus dem Archiv "
+          f"behalten, {len(zeilen)} gesamt")
+    return ergebnis
+
+
 def main():
     argumente = sys.argv[1:]
     groessere = bool(argumente) and argumente[0] == "--keep-larger"
@@ -199,14 +213,14 @@ def main():
 
     try:
         neu = lade(neu_pfad)
-    except (ValueError, json.JSONDecodeError, OSError) as fehler:
+    except (ValueError, OSError) as fehler:
         sys.exit(f"Export unbrauchbar: {fehler}")
 
     schluessel, feld = schema(neu)
 
     try:
         alt = lade(alt_pfad)
-    except (ValueError, json.JSONDecodeError, OSError):
+    except (ValueError, OSError):
         # Kein oder kein brauchbares Archiv: der Export gilt unveraendert.
         alt = {}
 
@@ -219,14 +233,7 @@ def main():
             sys.exit(UNVERAENDERT)
         print(f"{gewinne} Tage aus dem Export uebernommen oder vergroessert")
     elif schluessel:
-        alt_zeilen = alt.get(schluessel) if isinstance(alt.get(schluessel), list) else []
-        zeilen = zusammenfuehren(alt_zeilen, neu[schluessel], feld)
-        ergebnis[schluessel] = zeilen
-        if isinstance(neu.get("totals"), dict) or isinstance(alt.get("totals"), dict):
-            ergebnis["totals"] = summiere(zeilen)
-        uebernommen = len(zeilen) - len(neu[schluessel])
-        print(f"{len(neu[schluessel])} exportiert, {uebernommen} aus dem Archiv "
-              f"behalten, {len(zeilen)} gesamt")
+        ergebnis = _zeilenweise(neu, alt, schluessel, feld)
     else:
         print("kein bekanntes Listenschema, Export unveraendert uebernommen")
 

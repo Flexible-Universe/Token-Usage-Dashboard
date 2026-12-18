@@ -41,10 +41,12 @@ mimetypes.add_type("text/css", ".css")
 # Every message key this module can emit. A new message needs an entry here
 # and in every catalogue under static/i18n/, otherwise the dashboard shows
 # the bare key in angle brackets. tests/test_i18n.py checks both directions.
+HTTP_FILE_MISSING = "http.file_missing"
+
 MESSAGE_CODES = frozenset({
     "http.path_unknown",
     "http.internal_error",
-    "http.file_missing",
+    HTTP_FILE_MISSING,
     "http.data_directory",
     "http.param_invalid",
 })
@@ -213,7 +215,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _serve_static(self, relative: str) -> None:
         target = (STATIC_DIR / relative).resolve()
         if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
-            self._send_error_json(404, "http.file_missing", {"file": relative})
+            self._send_error_json(404, HTTP_FILE_MISSING, {"file": relative})
             return
         content_type, _ = mimetypes.guess_type(target.name)
         if content_type and content_type.startswith("text/"):
@@ -227,7 +229,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         eine eigene Route statt eines zweiten Fundorts."""
         target = BASE_DIR / "LICENSE"
         if not target.is_file():
-            self._send_error_json(404, "http.file_missing", {"file": "LICENSE"})
+            self._send_error_json(404, HTTP_FILE_MISSING, {"file": "LICENSE"})
             return
         self._send(200, target.read_bytes(), "text/plain; charset=utf-8")
 
@@ -250,7 +252,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return sorted({n.strip() for n in names}) or None
 
     def _api_data(self, query: dict) -> None:
-        dataset, extras, health = self.store.get_evaluated(
+        dataset, _, health = self.store.get_evaluated(
             datetime.now(timezone.utc), force=self._flag(query, "reload"))
         self._send_json(
             {
@@ -379,7 +381,7 @@ def build_server(directory: Path, host: str, port: int,
     return server
 
 
-def main(argv: list[str] | None = None) -> int:
+def main() -> int:
     try:
         config, notes = loader.load_config(CONFIG_PATH)
     except loader.ConfigError as exc:
@@ -410,7 +412,9 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
 
-    url = f"http://{host}:{server.server_port}/"
+    # The dashboard only serves on the configured local address; there is
+    # no certificate to offer, so plain HTTP is intended here.
+    url = f"http://{host}:{server.server_port}/"  # NOSONAR
     print(f"Datenverzeichnis: {directory}")
     print(f"Gefundene Monatsdateien: {len(files)}")
     print(f"Dashboard laeuft auf {url}")

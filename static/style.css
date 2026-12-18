@@ -114,13 +114,14 @@ button.link {
   border-radius: var(--radius); padding: 14px; margin-bottom: 16px;
 }
 .control { display: flex; flex-direction: column; gap: 4px; }
-.control label { font-size: 12px; color: var(--muted); text-transform: uppercase;
+.control label, .control .control-label { font-size: 12px; color: var(--muted); text-transform: uppercase;
   letter-spacing: .04em; }
 .control select, .control input[type=date], #lang-select {
   background: var(--bg); color: var(--ink); border: 1px solid var(--line);
   border-radius: 8px; padding: 6px 8px; font-size: 14px; min-width: 170px;
 }
 .control-models { flex: 1 1 320px; min-width: 280px; }
+fieldset.control { border: 0; margin: 0; padding: 0; }
 .model-actions { display: flex; gap: 4px; margin-bottom: 2px; }
 .model-filter {
   display: flex; flex-wrap: wrap; gap: 4px 14px;

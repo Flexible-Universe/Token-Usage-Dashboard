@@ -36,8 +36,12 @@ MONTH_FILE_RE = loader.MONTH_FILE_RE
 # Every message key this module can emit. A new message needs an entry here
 # and in every catalogue under static/i18n/, otherwise the dashboard shows
 # the bare key in angle brackets. tests/test_i18n.py checks both directions.
+SOURCE_FILE_UNREADABLE = "source.file.unreadable"
+CHECK_EXPORT_OVERDUE = "check.export.overdue"
+UTC_OFFSET = "+00:00"
+
 MESSAGE_CODES = frozenset({
-    "source.file.unreadable",
+    SOURCE_FILE_UNREADABLE,
     "source.projects.not_an_object",
     "source.projects.entry_not_an_array",
     "source.projects.bad_date",
@@ -70,7 +74,7 @@ MESSAGE_CODES = frozenset({
     "source.status.bad_file.target_entry",
     "source.status.bad_file.lookback",
     "source.status.bad_file.lookback_not_allowed",
-    "check.export.overdue",
+    CHECK_EXPORT_OVERDUE,
     "check.export.gap_risk",
     "check.export.last_failed",
     "check.export.last_failed_no_targets",
@@ -121,7 +125,7 @@ def _read_json(path: Path, errors: list[dict]):
         with path.open("rb") as handle:
             return json.load(handle)
     except (OSError, json.JSONDecodeError) as exc:
-        errors.append({"file": path.name, "code": "source.file.unreadable",
+        errors.append({"file": path.name, "code": SOURCE_FILE_UNREADABLE,
                        "params": {"file": path.name, "reason": str(exc)}})
         return None
 
@@ -176,6 +180,48 @@ def worktree_parent(key: str, known_keys) -> tuple[str, str | None]:
     return key, None
 
 
+def _project_file_rows(path: Path, projects: dict, errors: list[dict]) -> list[dict]:
+    file_rows: list[dict] = []
+    for key, entries in projects.items():
+        if not isinstance(entries, list):
+            errors.append({
+                "file": path.name,
+                "code": "source.projects.entry_not_an_array",
+                "params": {"file": path.name, "project": key},
+            })
+            continue
+        for index, raw in enumerate(entries):
+            day_date = _iso_date(raw.get("date")) if isinstance(raw, dict) else None
+            if day_date is None:
+                errors.append({
+                    "file": path.name,
+                    "code": "source.projects.bad_date",
+                    "params": {"file": path.name, "project": key,
+                               "index": index},
+                })
+                continue
+            row = {"date": day_date, "month": day_date[:7],
+                   "project": str(raw.get("project") or key),
+                   "sourceFile": path.name}
+            _normalize_common(raw, row)
+            file_rows.append(row)
+    return file_rows
+
+
+def _label_projects(rows: list[dict]) -> None:
+    labels = assign_labels(sorted({r["project"] for r in rows}))
+    for row in rows:
+        row["projectLabel"] = labels.get(row["project"], row["project"])
+    # Checked against every key read, never the filtered period, so the
+    # grouping does not change with the date filter.
+    known = {r["project"] for r in rows}
+    for row in rows:
+        row["repo"], row["worktreeLabel"] = worktree_parent(row["project"], known)
+    repo_labels = assign_labels(sorted({r["repo"] for r in rows}))
+    for row in rows:
+        row["repoLabel"] = repo_labels.get(row["repo"], row["repo"])
+
+
 def load_projects(directory: Path) -> dict:
     """Liest projects/YYYY-MM.json und liefert flache Tageszeilen je Projekt."""
     rows: list[dict] = []
@@ -199,30 +245,7 @@ def load_projects(directory: Path) -> dict:
             file_infos.append(info)
             continue
 
-        file_rows: list[dict] = []
-        for key, entries in projects.items():
-            if not isinstance(entries, list):
-                errors.append({
-                    "file": path.name,
-                    "code": "source.projects.entry_not_an_array",
-                    "params": {"file": path.name, "project": key},
-                })
-                continue
-            for index, raw in enumerate(entries):
-                day_date = _iso_date(raw.get("date")) if isinstance(raw, dict) else None
-                if day_date is None:
-                    errors.append({
-                        "file": path.name,
-                        "code": "source.projects.bad_date",
-                        "params": {"file": path.name, "project": key,
-                                   "index": index},
-                    })
-                    continue
-                row = {"date": day_date, "month": day_date[:7],
-                       "project": str(raw.get("project") or key),
-                       "sourceFile": path.name}
-                _normalize_common(raw, row)
-                file_rows.append(row)
+        file_rows = _project_file_rows(path, projects, errors)
 
         info["accepted"] = True
         info["rows"] = len(file_rows)
@@ -231,17 +254,7 @@ def load_projects(directory: Path) -> dict:
         file_infos.append(info)
         rows.extend(file_rows)
 
-    labels = assign_labels(sorted({r["project"] for r in rows}))
-    for row in rows:
-        row["projectLabel"] = labels.get(row["project"], row["project"])
-    # Checked against every key read, never the filtered period, so the
-    # grouping does not change with the date filter.
-    known = {r["project"] for r in rows}
-    for row in rows:
-        row["repo"], row["worktreeLabel"] = worktree_parent(row["project"], known)
-    repo_labels = assign_labels(sorted({r["repo"] for r in rows}))
-    for row in rows:
-        row["repoLabel"] = repo_labels.get(row["repo"], row["repo"])
+    _label_projects(rows)
     rows.sort(key=lambda r: (r["date"], r["projectLabel"]))
     return {"rows": rows, "files": file_infos, "errors": errors}
 
@@ -252,7 +265,7 @@ def _iso_moment(value) -> str | None:
         return None
     text = value.strip()
     try:
-        _datetime.fromisoformat(text.replace("Z", "+00:00"))
+        _datetime.fromisoformat(text.replace("Z", UTC_OFFSET))
     except ValueError:
         return None
     return text
@@ -267,15 +280,15 @@ def _local_date(moment: str) -> str:
     Ohne die Umrechnung faellt eine Session in den UTC-Tag, obwohl das UI den
     Nachbartag anzeigt.
     """
-    stamp = _datetime.fromisoformat(moment.replace("Z", "+00:00"))
+    stamp = _datetime.fromisoformat(moment.replace("Z", UTC_OFFSET))
     return stamp.astimezone().date().isoformat()
 
 
 def _minutes_between(first: str | None, last: str | None) -> int | None:
     if first is None or last is None:
         return None
-    start = _datetime.fromisoformat(first.replace("Z", "+00:00"))
-    end = _datetime.fromisoformat(last.replace("Z", "+00:00"))
+    start = _datetime.fromisoformat(first.replace("Z", UTC_OFFSET))
+    end = _datetime.fromisoformat(last.replace("Z", UTC_OFFSET))
     return max(0, int((end - start).total_seconds() // 60))
 
 
@@ -357,6 +370,51 @@ def load_sessions(directory: Path) -> dict:
     return {"rows": rows, "files": file_infos, "errors": errors}
 
 
+def _optional(mapping: dict, key: str, convert):
+    """Converted value, or None when the source omits the field."""
+    return convert(mapping[key]) if key in mapping else None
+
+
+def _block_row(raw: dict, block_id: str, start: str, source: str) -> dict:
+    counts = raw.get("tokenCounts")
+    if not isinstance(counts, dict):
+        counts = {}
+    burn = raw.get("burnRate") if isinstance(raw.get("burnRate"), dict) else {}
+    proj = raw.get("projection") if isinstance(raw.get("projection"), dict) else {}
+    models = raw.get("models")
+    row = {
+        "id": block_id,
+        "start": start,
+        "end": _iso_moment(raw.get("endTime")),
+        "actualEnd": _iso_moment(raw.get("actualEndTime")),
+        "date": _local_date(start),
+        "isGap": bool(raw.get("isGap")),
+        "isActive": bool(raw.get("isActive")),
+        "entries": loader._as_int(raw.get("entries")),
+        "cost": loader._as_float(raw.get("costUSD")),
+        "totalTokens": loader._as_int(raw.get("totalTokens")),
+        "inputTokens": loader._as_int(counts.get("inputTokens")),
+        "outputTokens": loader._as_int(counts.get("outputTokens")),
+        "cacheCreationTokens":
+            loader._as_int(counts.get("cacheCreationInputTokens")),
+        "cacheReadTokens":
+            loader._as_int(counts.get("cacheReadInputTokens")),
+        "models": sorted({str(m) for m in models}) if isinstance(models, list) else [],
+        "burnRateCostPerHour": _optional(burn, "costPerHour", loader._as_float),
+        "burnRateTokensPerMinute": _optional(burn, "tokensPerMinute", loader._as_float),
+        "projectionCost": _optional(proj, "totalCost", loader._as_float),
+        "projectionTokens": _optional(proj, "totalTokens", loader._as_int),
+        "projectionRemainingMinutes": _optional(proj, "remainingMinutes", loader._as_int),
+        "sourceFile": source,
+    }
+    row["sumTokens"] = (row["inputTokens"] + row["outputTokens"]
+                        + row["cacheCreationTokens"] + row["cacheReadTokens"])
+    row["durationMinutes"] = _minutes_between(
+        row["start"], row["actualEnd"] or row["end"]
+    )
+    return row
+
+
 def load_blocks(directory: Path) -> dict:
     """Liest blocks/YYYY-Www.json. Gleiche id: letzte Datei gewinnt."""
     pairs, file_infos, errors = _load_week_files(directory, BLOCK_DIR, "blocks")
@@ -375,47 +433,7 @@ def load_blocks(directory: Path) -> dict:
                     "params": {"file": path.name, "index": index},
                 })
                 continue
-            counts = raw.get("tokenCounts")
-            if not isinstance(counts, dict):
-                counts = {}
-            burn = raw.get("burnRate") if isinstance(raw.get("burnRate"), dict) else {}
-            proj = raw.get("projection") if isinstance(raw.get("projection"), dict) else {}
-            models = raw.get("models")
-            row = {
-                "id": block_id,
-                "start": start,
-                "end": _iso_moment(raw.get("endTime")),
-                "actualEnd": _iso_moment(raw.get("actualEndTime")),
-                "date": _local_date(start),
-                "isGap": bool(raw.get("isGap")),
-                "isActive": bool(raw.get("isActive")),
-                "entries": loader._as_int(raw.get("entries")),
-                "cost": loader._as_float(raw.get("costUSD")),
-                "totalTokens": loader._as_int(raw.get("totalTokens")),
-                "inputTokens": loader._as_int(counts.get("inputTokens")),
-                "outputTokens": loader._as_int(counts.get("outputTokens")),
-                "cacheCreationTokens":
-                    loader._as_int(counts.get("cacheCreationInputTokens")),
-                "cacheReadTokens":
-                    loader._as_int(counts.get("cacheReadInputTokens")),
-                "models": sorted({str(m) for m in models}) if isinstance(models, list) else [],
-                "burnRateCostPerHour":
-                    loader._as_float(burn["costPerHour"]) if "costPerHour" in burn else None,
-                "burnRateTokensPerMinute":
-                    loader._as_float(burn["tokensPerMinute"]) if "tokensPerMinute" in burn else None,
-                "projectionCost":
-                    loader._as_float(proj["totalCost"]) if "totalCost" in proj else None,
-                "projectionTokens":
-                    loader._as_int(proj["totalTokens"]) if "totalTokens" in proj else None,
-                "projectionRemainingMinutes":
-                    loader._as_int(proj["remainingMinutes"]) if "remainingMinutes" in proj else None,
-                "sourceFile": path.name,
-            }
-            row["sumTokens"] = (row["inputTokens"] + row["outputTokens"]
-                                + row["cacheCreationTokens"] + row["cacheReadTokens"])
-            row["durationMinutes"] = _minutes_between(
-                row["start"], row["actualEnd"] or row["end"]
-            )
+            row = _block_row(raw, block_id, start, path.name)
             merged[block_id] = row
             count += 1
         info["rows"] = count
@@ -556,6 +574,25 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _valid_target(target) -> bool:
+    return (isinstance(target, dict)
+            and isinstance(target.get("file"), str)
+            and isinstance(target.get("result"), str)
+            and target["result"] in _TARGET_RESULTS)
+
+
+def _lookback_error(raw: dict, job: str) -> tuple[str, dict] | None:
+    """Only the weekly job carries lookbackDays; every other job must omit it."""
+    lookback = raw.get("lookbackDays")
+    if job == "weekly":
+        if not _is_int(lookback) or lookback < 1:
+            return "source.status.bad_file.lookback", {}
+        return None
+    if "lookbackDays" in raw:
+        return "source.status.bad_file.lookback_not_allowed", {"job": job}
+    return None
+
+
 def _validate_status(raw, job: str) -> tuple[dict | None, str | None, dict]:
     """Returns (record, None, {}) or (None, code, params) for one parsed file.
 
@@ -576,18 +613,12 @@ def _validate_status(raw, job: str) -> tuple[dict | None, str | None, dict]:
     targets = raw.get("targets")
     if not isinstance(targets, list):
         return None, "source.status.bad_file.targets", {}
-    for target in targets:
-        if (not isinstance(target, dict)
-                or not isinstance(target.get("file"), str)
-                or not isinstance(target.get("result"), str)
-                or target["result"] not in _TARGET_RESULTS):
-            return None, "source.status.bad_file.target_entry", {}
+    if not all(_valid_target(target) for target in targets):
+        return None, "source.status.bad_file.target_entry", {}
+    lookback_error = _lookback_error(raw, job)
+    if lookback_error:
+        return None, lookback_error[0], lookback_error[1]
     lookback = raw.get("lookbackDays")
-    if job == "weekly":
-        if not _is_int(lookback) or lookback < 1:
-            return None, "source.status.bad_file.lookback", {}
-    elif "lookbackDays" in raw:
-        return None, "source.status.bad_file.lookback_not_allowed", {"job": job}
     return {
         "job": job,
         "startedAt": raw["startedAt"],
@@ -614,7 +645,7 @@ def load_status(directory: Path) -> dict:
             data = path.read_bytes()
         except OSError as exc:
             # Same message and raw OS text as for every other source file.
-            errors.append({"file": path.name, "code": "source.file.unreadable",
+            errors.append({"file": path.name, "code": SOURCE_FILE_UNREADABLE,
                            "params": {"file": path.name, "reason": str(exc)}})
             continue
         try:
@@ -661,11 +692,7 @@ def _has_claude_breakdown(day: dict) -> bool | None:
     return None
 
 
-def check_extras(extras: dict, days: list[dict]) -> dict:
-    """Plausibilitaet der Zusatzquellen. Ergebnis geht in den Statusbereich."""
-    issues: list[dict] = []
-    tol = loader.COST_TOLERANCE
-
+def _check_project_files(extras: dict, issues: list[dict], tol: float) -> None:
     # Projektdateien gegen ihre eigenen totals
     for info in extras["projects"]["files"]:
         if not info["accepted"] or not info["hasTotals"]:
@@ -698,6 +725,8 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
                                "total": info["totals"][field]},
                 })
 
+
+def _check_session_files(extras: dict, issues: list[dict], tol: float) -> None:
     # Sessiondateien gegen ihre eigenen totals
     for info in extras["sessions"]["files"]:
         if not info["accepted"] or not info["hasTotals"]:
@@ -711,6 +740,8 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
                            "total": info["totals"]["totalCost"]},
             })
 
+
+def _check_block_rows(extras: dict, issues: list[dict]) -> None:
     # Einzelblock: tokenCounts gegen totalTokens.
     # Die Summe ueber alle Bloecke ohne Gaps wird weiter unten gegen die
     # Sessions geprueft und nicht gegen eine Dateisumme: blocks/YYYY-Www.json
@@ -725,6 +756,9 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
                 "params": {"sum": row["sumTokens"], "total": row["totalTokens"]},
             })
 
+
+def _check_week_run(extras: dict, issues: list[dict], tol: float) -> list[str]:
+    """Blocks against sessions; returns the week files compared."""
     # Gegenprobe Bloecke gegen Sessions. Beide stammen aus demselben
     # weekly-Lauf und muessen auf denselben Betrag kommen. Nur pruefen, wenn
     # beide Quellen dieselben Wochendateien abdecken.
@@ -753,7 +787,10 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
                 "code": "check.weekrun.cost_mismatch",
                 "params": {"blockSum": block_sum, "sessionSum": session_sum},
             })
+    return sorted(block_weeks & session_weeks)
 
+
+def _check_agents(days: list[dict], issues: list[dict], tol: float) -> None:
     # agents[] gegen den Tageswert
     for day in days:
         if not day.get("agentBreakdowns"):
@@ -766,6 +803,60 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
                 "params": {"summed": summed, "total": day["totalCost"]},
             })
 
+
+def _crosscheck_month(month: str, days: list[dict], extras: dict,
+                     issues: list[dict], tol: float) -> None:
+    month_days = [d for d in days if d["month"] == month]
+    if any(_claude_cost(d) is None and abs(d["totalCost"]) > tol
+           for d in month_days):
+        issues.append({
+            "level": "info", "scope": "kreuzpruefung", "key": month,
+            "code": "check.crosscheck.skipped", "params": {},
+        })
+        return
+    project_costs: dict[str, float] = {}
+    for row in extras["projects"]["rows"]:
+        if row["month"] == month:
+            project_costs[row["date"]] = (
+                project_costs.get(row["date"], 0.0) + row["totalCost"]
+            )
+    monthly_costs = {
+        d["date"]: _claude_cost(d) or 0.0
+        for d in month_days if _has_claude_breakdown(d)
+    }
+    missing_projects = sorted(monthly_costs.keys() - project_costs.keys())
+    if missing_projects:
+        issues.append({
+            "level": "warn", "scope": "kreuzpruefung", "key": month,
+            "code": "check.crosscheck.projects_days_missing",
+            "params": {"dates": missing_projects},
+        })
+    missing_monthly = sorted(project_costs.keys() - monthly_costs.keys())
+    if missing_monthly:
+        issues.append({
+            "level": "warn", "scope": "kreuzpruefung", "key": month,
+            "code": "check.crosscheck.monthly_days_missing",
+            "params": {"dates": missing_monthly},
+        })
+    differing_dates = [
+        day for day in sorted(monthly_costs.keys() & project_costs.keys())
+        if abs(project_costs[day] - monthly_costs[day]) > tol
+    ]
+    if differing_dates:
+        issues.append({
+            "level": "warn", "scope": "kreuzpruefung", "key": month,
+            "code": "check.crosscheck.cost_mismatch",
+            "params": {
+                "projectSum": sum(project_costs[d] for d in differing_dates),
+                "monthlySum": sum(monthly_costs[d] for d in differing_dates),
+                "dates": differing_dates,
+            },
+        })
+
+
+def _crosscheck_projects(extras: dict, days: list[dict], issues: list[dict],
+                         tol: float) -> list[str]:
+    """Cross-check projects against the monthly files; returns the months checked."""
     # Kreuzpruefung: Projekte gegen Monatsdatei, nur fuer gemeinsame Monate
     project_months = {r["month"] for r in extras["projects"]["rows"]}
     project_months.update(
@@ -773,53 +864,11 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
     )
     day_months = {d["month"] for d in days}
     for month in sorted(project_months & day_months):
-        month_days = [d for d in days if d["month"] == month]
-        if any(_claude_cost(d) is None and abs(d["totalCost"]) > tol
-               for d in month_days):
-            issues.append({
-                "level": "info", "scope": "kreuzpruefung", "key": month,
-                "code": "check.crosscheck.skipped", "params": {},
-            })
-            continue
-        project_costs: dict[str, float] = {}
-        for row in extras["projects"]["rows"]:
-            if row["month"] == month:
-                project_costs[row["date"]] = (
-                    project_costs.get(row["date"], 0.0) + row["totalCost"]
-                )
-        monthly_costs = {
-            d["date"]: _claude_cost(d) or 0.0
-            for d in month_days if _has_claude_breakdown(d)
-        }
-        missing_projects = sorted(monthly_costs.keys() - project_costs.keys())
-        if missing_projects:
-            issues.append({
-                "level": "warn", "scope": "kreuzpruefung", "key": month,
-                "code": "check.crosscheck.projects_days_missing",
-                "params": {"dates": missing_projects},
-            })
-        missing_monthly = sorted(project_costs.keys() - monthly_costs.keys())
-        if missing_monthly:
-            issues.append({
-                "level": "warn", "scope": "kreuzpruefung", "key": month,
-                "code": "check.crosscheck.monthly_days_missing",
-                "params": {"dates": missing_monthly},
-            })
-        differing_dates = [
-            day for day in sorted(monthly_costs.keys() & project_costs.keys())
-            if abs(project_costs[day] - monthly_costs[day]) > tol
-        ]
-        if differing_dates:
-            issues.append({
-                "level": "warn", "scope": "kreuzpruefung", "key": month,
-                "code": "check.crosscheck.cost_mismatch",
-                "params": {
-                    "projectSum": sum(project_costs[d] for d in differing_dates),
-                    "monthlySum": sum(monthly_costs[d] for d in differing_dates),
-                    "dates": differing_dates,
-                },
-            })
+        _crosscheck_month(month, days, extras, issues, tol)
+    return sorted(project_months & day_months)
 
+
+def _check_rtk(extras: dict, issues: list[dict]) -> None:
     # RTK: Monatszuordnung und Eindeutigkeit der Tage. Die Quelle hat kein
     # totals, keine Kosten und keinen zweiten Exportlauf, gegen den sich etwas
     # stellen liesse; geprueft werden stattdessen die zwei Zusagen, die
@@ -846,6 +895,19 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
                 "params": {"date": day, "files": files},
             })
 
+
+def check_extras(extras: dict, days: list[dict]) -> dict:
+    """Plausibilitaet der Zusatzquellen. Ergebnis geht in den Statusbereich."""
+    issues: list[dict] = []
+    tol = loader.COST_TOLERANCE
+    _check_project_files(extras, issues, tol)
+    _check_session_files(extras, issues, tol)
+    _check_block_rows(extras, issues)
+    weeks_compared = _check_week_run(extras, issues, tol)
+    _check_agents(days, issues, tol)
+    months_checked = _crosscheck_projects(extras, days, issues, tol)
+    _check_rtk(extras, issues)
+
     checks = {
         "projectFiles": sum(1 for f in extras["projects"]["files"] if f["accepted"]),
         "sessionFiles": sum(1 for f in extras["sessions"]["files"] if f["accepted"]),
@@ -854,8 +916,8 @@ def check_extras(extras: dict, days: list[dict]) -> dict:
         "sessionRows": len(extras["sessions"]["rows"]),
         "blockRows": len(extras["blocks"]["rows"]),
         "gapRows": sum(1 for r in extras["blocks"]["rows"] if r["isGap"]),
-        "crossCheckedMonths": sorted(project_months & day_months),
-        "weekFilesCompared": sorted(block_weeks & session_weeks),
+        "crossCheckedMonths": months_checked,
+        "weekFilesCompared": weeks_compared,
         "rtkFiles": sum(1 for f in extras["rtk"]["files"] if f["accepted"]),
         "rtkRows": len(extras["rtk"]["rows"]),
         "rtkDays": len({r["date"] for r in extras["rtk"]["rows"]}),
@@ -907,63 +969,49 @@ class _JobFindings:
         return min(self._causes, key=_CAUSE_ORDER.index)
 
 
-def _evaluate_job(job: str, entry: dict, now: _datetime) -> tuple[list, dict]:
-    """Issues and the ``exports`` row for one job that has a status entry."""
-    last, ok = entry["last"], entry["ok"]
-    row = _unknown_row(job)
-    if last is None and ok is None:
-        return [_export_issue("info", "check.export.never_logged", job, {})], row
+def _check_weekly_age(found: _JobFindings, ok: dict, ok_finished: _datetime,
+                      now: _datetime, days: float, overdue: dict) -> None:
+    lookback = ok["lookbackDays"]
+    # ccusage-export.py exports from the local date "today minus
+    # lookbackDays", so the gap opens at local midnight, not after
+    # lookbackDays times 24 hours.
+    local_days = (now.astimezone().date()
+                  - ok_finished.astimezone().date()).days
+    if local_days > lookback:
+        # The next regular run no longer bridges the gap, so this
+        # replaces the plain overdue warning. ceil(days) + 1 is at
+        # least local_days even across a DST change.
+        found.add("error", "check.export.gap_risk", "gap_risk", {
+            "lastSuccess": ok["finishedAt"],
+            "ageDays": round(days, 1), "lookbackDays": lookback,
+            "suggestedLookback": math.ceil(days) + 1})
+    elif days > 8:
+        found.add("warn", CHECK_EXPORT_OVERDUE, "overdue", overdue)
 
-    found = _JobFindings(job)
-    last_finished = _status_moment(last["finishedAt"]) if last else None
-    ok_finished = _status_moment(ok["finishedAt"]) if ok else None
-    if last:
-        row["lastAttempt"] = last["finishedAt"]
-        row["lastExitCode"] = last["exitCode"]
-    if ok:
-        row["lastSuccess"] = ok["finishedAt"]
-        row["ageHours"] = round((now - ok_finished).total_seconds() / 3600, 1)
 
-    future = max((m for m in (ok_finished, last_finished)
-                  if m is not None and m > now), default=None)
-    if future is not None:
-        found.add("warn", "check.export.future_timestamp", "future_timestamp",
-                  {"timestamp": future.strftime(_STATUS_STAMP_FORMAT)})
-    # Only a success in the future makes its age meaningless; a future
-    # ``last`` alone says nothing about how old the last success is.
-    if ok is not None and ok_finished <= now:
-        seconds = (now - ok_finished).total_seconds()
-        hours, days = seconds / 3600, seconds / 86400
-        overdue = {"lastSuccess": ok["finishedAt"], "ageHours": round(hours, 1)}
-        if job in ("daily", "rtk"):
-            if hours > 36:
-                found.add("warn", "check.export.overdue", "overdue", overdue)
-        elif job == "weekly":
-            lookback = ok["lookbackDays"]
-            # ccusage-export.py exports from the local date "today minus
-            # lookbackDays", so the gap opens at local midnight, not after
-            # lookbackDays times 24 hours.
-            local_days = (now.astimezone().date()
-                          - ok_finished.astimezone().date()).days
-            if local_days > lookback:
-                # The next regular run no longer bridges the gap, so this
-                # replaces the plain overdue warning. ceil(days) + 1 is at
-                # least local_days even across a DST change.
-                found.add("error", "check.export.gap_risk", "gap_risk", {
-                    "lastSuccess": ok["finishedAt"],
-                    "ageDays": round(days, 1), "lookbackDays": lookback,
-                    "suggestedLookback": math.ceil(days) + 1})
-            elif days > 8:
-                found.add("warn", "check.export.overdue", "overdue", overdue)
-        else:
-            # Every scheduler starts the monthly job in local time, so the month
-            # boundary is the server's local one, not UTC.
-            local_now = now.astimezone()
-            first_of_month = local_now.date().replace(day=1)
-            if (local_now.day >= 2
-                    and ok_finished.astimezone().date() < first_of_month):
-                found.add("warn", "check.export.overdue", "overdue", overdue)
+def _check_success_age(found: _JobFindings, job: str, ok: dict,
+                       ok_finished: _datetime, now: _datetime) -> None:
+    seconds = (now - ok_finished).total_seconds()
+    hours, days = seconds / 3600, seconds / 86400
+    overdue = {"lastSuccess": ok["finishedAt"], "ageHours": round(hours, 1)}
+    if job in ("daily", "rtk"):
+        if hours > 36:
+            found.add("warn", CHECK_EXPORT_OVERDUE, "overdue", overdue)
+    elif job == "weekly":
+        _check_weekly_age(found, ok, ok_finished, now, days, overdue)
+    else:
+        # Every scheduler starts the monthly job in local time, so the month
+        # boundary is the server's local one, not UTC.
+        local_now = now.astimezone()
+        first_of_month = local_now.date().replace(day=1)
+        if (local_now.day >= 2
+                and ok_finished.astimezone().date() < first_of_month):
+            found.add("warn", CHECK_EXPORT_OVERDUE, "overdue", overdue)
 
+
+def _check_last_attempt(found: _JobFindings, last: dict | None, ok: dict | None,
+                        last_finished: _datetime | None,
+                        ok_finished: _datetime | None) -> None:
     last_is_newest = last is not None and (
         ok is None or last_finished > ok_finished)
     if last_is_newest and last["exitCode"] == 0:
@@ -990,6 +1038,35 @@ def _evaluate_job(job: str, entry: dict, now: _datetime) -> tuple[list, dict]:
         else:
             found.add("warn", "check.export.last_failed_after_targets", cause,
                       attempt)
+
+
+def _evaluate_job(job: str, entry: dict, now: _datetime) -> tuple[list, dict]:
+    """Issues and the ``exports`` row for one job that has a status entry."""
+    last, ok = entry["last"], entry["ok"]
+    row = _unknown_row(job)
+    if last is None and ok is None:
+        return [_export_issue("info", "check.export.never_logged", job, {})], row
+
+    found = _JobFindings(job)
+    last_finished = _status_moment(last["finishedAt"]) if last else None
+    ok_finished = _status_moment(ok["finishedAt"]) if ok else None
+    if last:
+        row["lastAttempt"] = last["finishedAt"]
+        row["lastExitCode"] = last["exitCode"]
+    if ok:
+        row["lastSuccess"] = ok["finishedAt"]
+        row["ageHours"] = round((now - ok_finished).total_seconds() / 3600, 1)
+
+    future = max((m for m in (ok_finished, last_finished)
+                  if m is not None and m > now), default=None)
+    if future is not None:
+        found.add("warn", "check.export.future_timestamp", "future_timestamp",
+                  {"timestamp": future.strftime(_STATUS_STAMP_FORMAT)})
+    # Only a success in the future makes its age meaningless; a future
+    # ``last`` alone says nothing about how old the last success is.
+    if ok is not None and ok_finished <= now:
+        _check_success_age(found, job, ok, ok_finished, now)
+    _check_last_attempt(found, last, ok, last_finished, ok_finished)
     row["state"] = found.state()
     row["cause"] = found.cause()
     issues = found.issues

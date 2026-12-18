@@ -96,31 +96,95 @@ class Exporter:
     def _record(self, rel: str, result: str) -> None:
         self.targets.append(f"{rel}={result}")
 
+    def _finish(self, rel: str, result: str, message: str) -> bool:
+        self.log(message)
+        self._record(rel, result)
+        return result in ("ok", "empty", "frozen")
+
+    @staticmethod
+    def _unlink_quietly(path: str | None) -> None:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _temp_file(self, target: Path, label: str, rel: str) -> str | None:
+        try:
+            fd, path = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
+            os.close(fd)
+        except OSError:
+            self._finish(rel, "failed", f"FEHLER: temporaere Datei fuer {label} "
+                                        f"nicht angelegt -> {label} unveraendert")
+            return None
+        return path
+
+    def _merge_into(self, policy: str, target: Path, tmp: str, label: str,
+                    rel: str) -> bool | None:
+        """Merge the archive into tmp; None means the export goes on."""
+        merged = self._temp_file(target, label, rel)
+        if merged is None:
+            return False
+        try:
+            flags = ["--keep-larger"] if policy == "freeze" else []
+            result = self._run(exportlib.helper("ccusage-merge.py")
+                               + [*flags, tmp, str(target), merged], subprocess.PIPE)
+            if result.returncode == UNCHANGED and policy == "freeze":
+                return self._finish(rel, "frozen", f"EINGEFROREN: {label} unveraendert, "
+                                                   "das Archiv ist vollstaendiger")
+            if result.returncode != 0:
+                return self._finish(rel, "failed", "ABBRUCH: Zusammenfuehren "
+                                                   f"fehlgeschlagen -> {label} unveraendert")
+            self.log(f"MERGE {label}  ({result.stdout.decode('utf-8', 'replace').strip()})")
+            try:
+                os.replace(merged, tmp)
+            except OSError:
+                return self._finish(rel, "failed", "ABBRUCH: Zusammengefuehrte Datei "
+                                                   f"nicht uebernommen -> {label} unveraendert")
+            merged = None
+            return None
+        finally:
+            self._unlink_quietly(merged)
+
+    def _install(self, policy: str, target: Path, tmp: str, label: str, rel: str,
+                 args: tuple[str, ...]) -> bool:
+        check = self._run(exportlib.helper("ccusage-check.py") + [tmp, str(target)],
+                          subprocess.PIPE)
+        if check.returncode == REGRESSION and policy == "freeze":
+            return self._finish(rel, "frozen", f"EINGEFROREN: {label} unveraendert, "
+                                               "das Archiv ist vollstaendiger")
+        if check.returncode != 0:
+            return self._finish(rel, "aborted", f"ABBRUCH: {label} unveraendert")
+        verdict = check.stdout.decode("utf-8", "replace").strip()
+
+        size = os.path.getsize(tmp)
+        # mkstemp creates 0600; the other data files are 0644.
+        if not exportlib.IS_WINDOWS:
+            os.chmod(tmp, 0o644)  # NOSONAR - world-readable like the other data files
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            return self._finish(rel, "failed", f"FEHLER: {label} nicht ersetzt")
+        return self._finish(rel, "ok", f"OK   {label}  {size} Bytes  ({verdict})  "
+                                       f"[{' '.join(args)}]")
+
     def export(self, policy: str, target: Path, *args: str) -> bool:
         label = f"{target.parent.name}/{target.name}"
         # The status names the path relative to the data directory, whatever
         # the directory is called.
         rel = target.relative_to(self.data_dir).as_posix()
-        tmp = merged = None
+        tmp = self._temp_file(target, label, rel)
+        if tmp is None:
+            return False
         try:
-            try:
-                fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
-                os.close(fd)
-            except OSError:
-                tmp = None
-                self.log(f"FEHLER: temporaere Datei fuer {label} nicht angelegt -> {label} unveraendert")
-                self._record(rel, "failed")
-                return False
-
             try:
                 with open(tmp, "wb") as out:
                     ok = self._run([self.ccusage, *args], out).returncode == 0
             except OSError:
                 ok = False
             if not ok:
-                self.log(f"FEHLER: 'ccusage {' '.join(args)}' schlug fehl -> {label} unveraendert")
-                self._record(rel, "failed")
-                return False
+                return self._finish(rel, "failed", f"FEHLER: 'ccusage {' '.join(args)}' "
+                                                   f"schlug fehl -> {label} unveraendert")
 
             # Checked on the raw export, before merge and freeze: with no
             # archive ccusage-merge.py would pass the empty export on unchanged.
@@ -128,72 +192,18 @@ class Exporter:
                 check = self._run(exportlib.helper("ccusage-check.py") + [tmp, str(target)],
                                   subprocess.PIPE)
                 if check.returncode == EMPTY:
-                    self.log(f"LEER: {label} noch ohne Datensaetze, nicht angelegt")
-                    self._record(rel, "empty")
-                    return True
+                    return self._finish(rel, "empty", f"LEER: {label} noch ohne "
+                                                      "Datensaetze, nicht angelegt")
 
             if policy in ("merge", "freeze"):
-                try:
-                    fd, merged = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".")
-                    os.close(fd)
-                except OSError:
-                    merged = None
-                    self.log(f"FEHLER: temporaere Datei fuer {label} nicht angelegt -> {label} unveraendert")
-                    self._record(rel, "failed")
-                    return False
-                flags = ["--keep-larger"] if policy == "freeze" else []
-                result = self._run(exportlib.helper("ccusage-merge.py")
-                                   + [*flags, tmp, str(target), merged], subprocess.PIPE)
-                if result.returncode == UNCHANGED and policy == "freeze":
-                    self.log(f"EINGEFROREN: {label} unveraendert, das Archiv ist vollstaendiger")
-                    self._record(rel, "frozen")
-                    return True
-                if result.returncode != 0:
-                    self.log(f"ABBRUCH: Zusammenfuehren fehlgeschlagen -> {label} unveraendert")
-                    self._record(rel, "failed")
-                    return False
-                self.log(f"MERGE {label}  ({result.stdout.decode('utf-8', 'replace').strip()})")
-                try:
-                    os.replace(merged, tmp)
-                except OSError:
-                    self.log(f"ABBRUCH: Zusammengefuehrte Datei nicht uebernommen -> {label} unveraendert")
-                    self._record(rel, "failed")
-                    return False
-                merged = None
+                merge_outcome = self._merge_into(policy, target, tmp, label, rel)
+                if merge_outcome is not None:
+                    return merge_outcome
 
-            check = self._run(exportlib.helper("ccusage-check.py") + [tmp, str(target)],
-                              subprocess.PIPE)
-            if check.returncode == REGRESSION and policy == "freeze":
-                self.log(f"EINGEFROREN: {label} unveraendert, das Archiv ist vollstaendiger")
-                self._record(rel, "frozen")
-                return True
-            if check.returncode != 0:
-                self.log(f"ABBRUCH: {label} unveraendert")
-                self._record(rel, "aborted")
-                return False
-            verdict = check.stdout.decode("utf-8", "replace").strip()
-
-            size = os.path.getsize(tmp)
-            # mkstemp creates 0600; the other data files are 0644.
-            if not exportlib.IS_WINDOWS:
-                os.chmod(tmp, 0o644)
-            try:
-                os.replace(tmp, target)
-            except OSError:
-                self.log(f"FEHLER: {label} nicht ersetzt")
-                self._record(rel, "failed")
-                return False
-            tmp = None
-            self.log(f"OK   {label}  {size} Bytes  ({verdict})  [{' '.join(args)}]")
-            self._record(rel, "ok")
-            return True
+            return self._install(policy, target, tmp, label, rel, args)
         finally:
-            for leftover in (tmp, merged):
-                if leftover:
-                    try:
-                        os.unlink(leftover)
-                    except OSError:
-                        pass
+            # After a successful replace tmp is gone; the unlink then fails quietly.
+            self._unlink_quietly(tmp)
 
 
 def run_mode(mode: str, exporter: Exporter, data_dir: Path, today: date,

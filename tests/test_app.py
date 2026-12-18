@@ -1,13 +1,17 @@
 """Tests fuer HTTP-Server, API-Endpunkte und Start ohne gueltiges Verzeichnis."""
 
+import contextlib
+import http.client
 import json
 import os
+import runpy
 import sys
 import io
+import typing
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
@@ -221,7 +225,7 @@ class StartupTests(unittest.TestCase):
         if config_text is not None:
             config_path.write_text(config_text, encoding="utf-8")
         app.CONFIG_PATH = config_path
-        return app.main([])
+        return app.main()
 
     def test_missing_data_directory_aborts_with_code_two(self):
         missing = self.tmp / "gibtsnicht"
@@ -640,6 +644,192 @@ class ExportApiTests(ServerCase):
             health = payload if url == "/api/health" else payload["health"]
             self.assertTrue(health["exports"])
             self.assertEqual({e["state"] for e in health["exports"]}, {"unknown"})
+
+
+@contextlib.contextmanager
+def running_server(directory):
+    server = app.build_server(directory, "127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server, f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def error_payload(url):
+    try:
+        urlopen(url, timeout=5)
+    except HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+    raise AssertionError(f"{url} did not fail")
+
+
+class HandlerErrorTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.month = write_month(self.tmp, "2026-05", [
+            old_day("2026-05-01", [breakdown("claude-opus-5", 1, 10, 10, 100, 1.0)]),
+        ])
+
+    def test_vanished_data_directory_is_reported_as_key(self):
+        with running_server(self.tmp) as (_, base), redirect_stderr(io.StringIO()):
+            self.month.unlink()
+            status, payload = error_payload(base + "/api/data")
+        self.assertEqual(status, 500)
+        self.assertEqual(payload["code"], "http.data_directory")
+        self.assertIn(str(self.tmp), payload["params"]["reason"])
+
+    def test_unexpected_exception_becomes_internal_error(self):
+        with running_server(self.tmp) as (server, base), \
+                redirect_stderr(io.StringIO()), \
+                mock.patch.object(server.RequestHandlerClass.store, "get",
+                                  side_effect=RuntimeError("kaputt")):
+            status, payload = error_payload(base + "/api/metrics")
+        self.assertEqual(status, 500)
+        self.assertEqual(payload, {"code": "http.internal_error",
+                                   "params": {"reason": "kaputt"}})
+
+    def test_broken_pipe_sends_nothing(self):
+        with running_server(self.tmp) as (server, base), \
+                redirect_stderr(io.StringIO()), \
+                mock.patch.object(server.RequestHandlerClass.store, "get",
+                                  side_effect=BrokenPipeError):
+            # The client is gone in real life; here it only sees the
+            # connection close without any status line.
+            with self.assertRaises((http.client.HTTPException, ConnectionError)):
+                urlopen(base + "/api/metrics", timeout=5)
+
+    def test_missing_license_is_404_with_key(self):
+        with running_server(self.tmp) as (_, base), \
+                redirect_stderr(io.StringIO()), \
+                mock.patch.object(app, "BASE_DIR", self.tmp):
+            status, payload = error_payload(base + "/LICENSE")
+        self.assertEqual(status, 404)
+        self.assertEqual(payload, {"code": "http.file_missing",
+                                   "params": {"file": "LICENSE"}})
+
+
+class FingerprintTests(unittest.TestCase):
+    def test_file_vanishing_between_listing_and_stat_is_skipped(self):
+        with tempfile.TemporaryDirectory() as name:
+            directory = Path(name)
+            present = write_month(directory, "2026-05", [
+                old_day("2026-05-01", [breakdown("claude-opus-5", 1, 10, 10, 100, 1.0)]),
+            ])
+            gone = directory / "2026-06.json"
+            store = app.DataStore(directory)
+            with mock.patch.object(loader, "find_month_files",
+                                   return_value=[present, gone]):
+                fingerprint = store._current_fingerprint()
+        paths = [entry[0] for entry in fingerprint if entry[0] != "dir"]
+        self.assertEqual(paths, [str(present)])
+
+
+class MainTests(unittest.TestCase):
+    """main() up to serve_forever, without binding a real port."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.data = self.tmp / "daten"
+        self.data.mkdir()
+        write_month(self.data, "2026-05", [
+            old_day("2026-05-01", [breakdown("claude-opus-5", 1, 10, 10, 100, 1.0)]),
+        ])
+        patcher = mock.patch.object(app, "CONFIG_PATH", self.tmp / "config.toml")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _config(self, server_section):
+        app.CONFIG_PATH.write_text(
+            f"[data]\ndirectory = {loader.toml_string(str(self.data))}\n"
+            f"[server]\n{server_section}", encoding="utf-8")
+
+    def _fake_server(self, interrupt=True):
+        server = mock.Mock(server_port=8765)
+        if interrupt:
+            server.serve_forever.side_effect = KeyboardInterrupt
+        return server
+
+    def _main(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = app.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_runs_until_ctrl_c_and_closes_the_server(self):
+        self._config('host = "127.0.0.1"\nport = 8123\nopen_browser = false\n')
+        server = self._fake_server()
+        with mock.patch.object(app, "build_server", return_value=server) as build, \
+                mock.patch.object(app.threading, "Timer") as timer:
+            code, out, _ = self._main()
+        self.assertEqual(code, 0)
+        self.assertEqual(build.call_args.args[:3], (self.data, "127.0.0.1", 8123))
+        timer.assert_not_called()
+        server.server_close.assert_called_once()
+        self.assertIn("http://127.0.0.1:8765/", out)
+        self.assertIn("Gefundene Monatsdateien: 1", out)
+        self.assertIn("Beendet.", out)
+
+    def test_open_browser_schedules_the_dashboard_url(self):
+        self._config("open_browser = true\n")
+        with mock.patch.object(app, "build_server", return_value=self._fake_server()), \
+                mock.patch.object(app.threading, "Timer") as timer, \
+                mock.patch.object(app.webbrowser, "open") as browser_open:
+            code, _, _ = self._main()
+            _, callback = timer.call_args.args
+            callback()
+        self.assertEqual(code, 0)
+        timer.return_value.start.assert_called_once()
+        browser_open.assert_called_once_with("http://127.0.0.1:8765/")
+
+    def test_server_close_runs_even_when_serving_fails(self):
+        self._config("open_browser = false\n")
+        server = self._fake_server(interrupt=False)
+        server.serve_forever.side_effect = RuntimeError("abgestuerzt")
+        with mock.patch.object(app, "build_server", return_value=server), \
+                self.assertRaises(RuntimeError):
+            self._main()
+        server.server_close.assert_called_once()
+
+    def test_port_in_use_aborts_with_code_two(self):
+        self._config("open_browser = false\n")
+        with mock.patch.object(app, "build_server",
+                               side_effect=OSError("Address already in use")):
+            code, _, err = self._main()
+        self.assertEqual(code, 2)
+        self.assertIn("Address already in use", err)
+
+    def test_config_notes_are_printed(self):
+        self._config("port = 0\nopen_browser = false\n")
+        with mock.patch.object(app, "build_server", return_value=self._fake_server()):
+            code, out, _ = self._main()
+        self.assertEqual(code, 0)
+        self.assertIn("HINWEIS: [server].port = 0", out)
+
+    def test_script_entry_point_exits_with_main_result(self):
+        with mock.patch.object(loader, "load_config",
+                               side_effect=loader.ConfigError("kaputt")), \
+                redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as ctx:
+            runpy.run_path(app.__file__, run_name="__main__")
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class AnnotationTests(unittest.TestCase):
+    def test_annotations_resolve(self):
+        # Annotations are evaluated lazily; a stale name would only fail when
+        # someone introspects the function, so resolve them here once.
+        for func in (app.build_server, app.main, app.DataStore.get,
+                     app.DataStore.get_evaluated):
+            with self.subTest(function=func.__qualname__):
+                typing.get_type_hints(func)
 
 
 if __name__ == "__main__":

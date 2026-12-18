@@ -159,3 +159,16 @@ def minimal_path() -> str:
         root = os.environ.get("SystemRoot", r"C:\Windows")
         return os.pathsep.join([str(Path(root) / "System32"), root])
     return "/usr/bin:/bin"
+
+
+def coverage_env() -> dict[str, str]:
+    """The coverage.py variables of this process, for sparse child environments.
+
+    With ``patch = subprocess`` coverage.py hands its configuration to child
+    processes through COVERAGE_PROCESS_* variables. A test that builds a
+    scheduler-like environment from scratch would drop them and leave the
+    exported script unmeasured. Outside the CI there are none, so local runs
+    stay unaffected.
+    """
+    return {key: value for key, value in os.environ.items()
+            if key.startswith("COVERAGE_")}

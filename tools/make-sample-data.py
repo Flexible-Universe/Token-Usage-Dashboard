@@ -27,6 +27,8 @@ import random
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+UTC_OFFSET = "+00:00"
+
 MODELLE = (
     # (Name, Gewicht, Kosten je 1 Mio. Output-Token in Dollar)
     ("claude-opus-5", 5, 75.0),
@@ -204,7 +206,7 @@ def _schreibe(pfad: Path, payload: dict) -> Path:
 def _zeitstempel(moment: datetime) -> str:
     """ISO-8601 in UTC mit ``Z``, wie das Backend die Quelle erwartet."""
     text = moment.astimezone(timezone.utc).isoformat(timespec="milliseconds")
-    return text.replace("+00:00", "Z")
+    return text.replace(UTC_OFFSET, "Z")
 
 
 # --------------------------------------------------------------------------
@@ -322,8 +324,8 @@ def _block_zu_session(session: dict, gap_davor: bool) -> list[dict]:
     Wochenlauf. Das Dashboard stellt beide Summen gegeneinander, also muessen
     sie hier aus derselben Zahl kommen.
     """
-    beginn = datetime.fromisoformat(session["firstActivity"].replace("Z", "+00:00"))
-    ende = datetime.fromisoformat(session["lastActivity"].replace("Z", "+00:00"))
+    beginn = datetime.fromisoformat(session["firstActivity"].replace("Z", UTC_OFFSET))
+    ende = datetime.fromisoformat(session["lastActivity"].replace("Z", UTC_OFFSET))
     bloecke = []
     if gap_davor:
         luecke_start = beginn - timedelta(hours=5)

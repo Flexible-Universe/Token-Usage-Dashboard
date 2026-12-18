@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -13,7 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import BASE_DIR, make_stub, minimal_path
+from tests.helpers import BASE_DIR, coverage_env, make_stub, minimal_path
 
 SCRIPT = BASE_DIR / "export" / "ccusage-export.py"
 
@@ -52,6 +53,7 @@ def scheduler_env(root: Path, **extra) -> dict:
            "CCUSAGE_SEARCH_DIRS": "", "RTK_SEARCH_DIRS": ""}
     if os.name == "nt":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
+    env.update(coverage_env())
     env.update(extra)
     return env
 
@@ -73,9 +75,6 @@ class CcusageExportTests(unittest.TestCase):
 
     def read(self, name):
         return json.loads((self.status / name).read_text(encoding="utf-8"))
-
-    def calls(self):
-        return (self.root / "stubbin" / "calls.log").read_text(encoding="utf-8").splitlines()
 
     def test_daily_success_writes_last_and_ok(self):
         result = self.run_script("daily")
@@ -325,6 +324,216 @@ class CcusageExportInProcessTests(unittest.TestCase):
         self.run_main("monthly", today=date(2027, 1, 1))
         calls = (self.root / "stubbin" / "calls.log").read_text(encoding="utf-8")
         self.assertIn("daily --json --by-agent -s 2026-12-01 -u 2026-12-31", calls)
+
+    def test_missing_ccusage_in_process(self):
+        stderr = io.StringIO()
+        env = scheduler_env(self.root, CCUSAGE_BIN=str(self.root / "gone"))
+        # The real PATH could hold a real ccusage; the lookup must end empty.
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stderr", stderr), \
+                mock.patch.object(self.module.exportlib.shutil, "which", return_value=None):
+            code = self.module.main(["daily", "--data-dir", str(self.data)])
+        self.assertEqual(code, 1)
+        self.assertIn("CCUSAGE_BIN", stderr.getvalue())
+        self.assertEqual(self.results(), {})
+
+    def test_ccusage_directory_is_put_in_front_of_path(self):
+        seen = {}
+        real_run_mode = self.module.run_mode
+
+        def spy(mode, exporter, *rest):
+            seen["path"] = exporter.env["PATH"]
+            return real_run_mode(mode, exporter, *rest)
+
+        with mock.patch.object(self.module, "run_mode", side_effect=spy):
+            self.run_main("weekly", today=date(2026, 12, 1))
+        self.assertTrue(seen["path"].startswith(str(self.stub.parent) + os.pathsep))
+
+    def test_default_data_dir_is_used_without_option_or_variable(self):
+        with mock.patch.object(self.module.exportlib, "default_data_dir",
+                               return_value=self.data), \
+                mock.patch.dict(os.environ, scheduler_env(self.root, CCUSAGE_BIN=str(self.stub))), \
+                mock.patch.dict(os.environ, {"PATH": os.environ.get("PATH", "")}):
+            os.environ.pop("CCUSAGE_DATA_DIR", None)
+            code = self.module.main(["weekly"], today=date(2026, 12, 1))
+        self.assertEqual(code, 0)
+        self.assertTrue((self.data / "status" / "weekly.last.json").is_file())
+
+
+class CcusageParseArgsTests(unittest.TestCase):
+    def setUp(self):
+        self.module = load_script()
+
+    def parse(self, *argv, **env):
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "stderr", io.StringIO()):
+            if "CCUSAGE_LOOKBACK_DAYS" not in env:
+                os.environ.pop("CCUSAGE_LOOKBACK_DAYS", None)
+            return self.module.parse_args(list(argv))
+
+    def test_default_lookback(self):
+        self.assertEqual(self.parse("daily").lookback_days, self.module.DEFAULT_LOOKBACK_DAYS)
+
+    def test_empty_variable_means_default(self):
+        self.assertEqual(self.parse("daily", CCUSAGE_LOOKBACK_DAYS="").lookback_days,
+                         self.module.DEFAULT_LOOKBACK_DAYS)
+
+    def test_variable_sets_lookback(self):
+        self.assertEqual(self.parse("daily", CCUSAGE_LOOKBACK_DAYS="21").lookback_days, 21)
+
+    def test_option_beats_variable(self):
+        args = self.parse("weekly", "--lookback-days", "3", CCUSAGE_LOOKBACK_DAYS="21")
+        self.assertEqual(args.lookback_days, 3)
+
+    def test_non_numeric_variable_is_a_usage_error(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.parse("daily", CCUSAGE_LOOKBACK_DAYS="zwei")
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_lookback_below_one_is_a_usage_error(self):
+        for argv, env in ((("daily", "--lookback-days", "0"), {}),
+                          (("daily",), {"CCUSAGE_LOOKBACK_DAYS": "-3"})):
+            with self.subTest(argv=argv, env=env), self.assertRaises(SystemExit) as caught:
+                self.parse(*argv, **env)
+            self.assertEqual(caught.exception.code, 2)
+
+
+class FakeLog:
+    def __init__(self, path: Path):
+        self.lines: list[str] = []
+        self.path = path
+
+    def __call__(self, message):
+        self.lines.append(message)
+
+    def stream(self):
+        return open(self.path, "a", encoding="utf-8")
+
+
+class ExporterFailureTests(unittest.TestCase):
+    """Exporter paths behind failures of the file system or the helpers.
+
+    ``_run`` is replaced by a script of return codes so that each helper
+    outcome can be chosen without a stub per case.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.data = Path(self._tmp.name)
+        self.module = load_script()
+        self.log = FakeLog(self.data / "err.log")
+        self.exporter = self.module.Exporter("ccusage", self.data, self.log, {})
+        self.target = self.data / "blocks" / "2026-W49.json"
+        self.target.parent.mkdir()
+
+    def answer(self, *codes, stdout=b"verdict"):
+        """Answers successive _run calls; a ccusage call also writes JSON."""
+        queue = list(codes)
+        calls = []
+
+        def fake(args, out):
+            calls.append(args)
+            if hasattr(out, "write"):
+                out.write(b'{"blocks": [{"id": "b"}]}')
+            return subprocess.CompletedProcess(args, queue.pop(0), stdout=stdout)
+
+        self.exporter._run = fake
+        return calls
+
+    def assert_only(self, result):
+        self.assertEqual(self.exporter.targets, [f"blocks/2026-W49.json={result}"])
+        self.assertEqual(sorted(p.name for p in self.target.parent.iterdir()),
+                         ["2026-W49.json"] if self.target.exists() else [])
+
+    def test_temp_file_failure_leaves_target_alone(self):
+        with mock.patch.object(self.module.tempfile, "mkstemp", side_effect=OSError("full")):
+            self.assertFalse(self.exporter.export("strict", self.target, "blocks"))
+        self.assertIn("temporaere Datei", self.log.lines[-1])
+        self.assert_only("failed")
+
+    def test_unwritable_temp_file_counts_as_failed_run(self):
+        real_open = open
+
+        def refuse(path, *args, **kwargs):
+            if str(path).startswith(str(self.target)):
+                raise OSError("read-only")
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=refuse):
+            self.assertFalse(self.exporter.export("strict", self.target, "blocks"))
+        self.assertIn("schlug fehl", self.log.lines[-1])
+        self.assert_only("failed")
+
+    def test_merge_failure_aborts_without_touching_the_archive(self):
+        self.target.write_text('{"blocks": []}', encoding="utf-8")
+        calls = self.answer(0, 1)
+        self.assertFalse(self.exporter.export("merge", self.target, "blocks"))
+        self.assertTrue(calls[1][1].endswith("ccusage-merge.py"))
+        self.assertIn("Zusammenfuehren fehlgeschlagen", self.log.lines[-1])
+        self.assertEqual(self.target.read_text(encoding="utf-8"), '{"blocks": []}')
+        self.assert_only("failed")
+
+    def test_merge_unchanged_outside_freeze_is_a_failure(self):
+        # UNCHANGED only means "frozen" for the freeze policy.
+        self.target.write_text("{}", encoding="utf-8")
+        self.answer(0, self.module.UNCHANGED)
+        self.assertFalse(self.exporter.export("merge", self.target, "blocks"))
+        self.assert_only("failed")
+
+    def test_freeze_merge_without_gain_is_frozen(self):
+        self.target.write_text("{}", encoding="utf-8")
+        calls = self.answer(0, self.module.UNCHANGED)
+        self.assertTrue(self.exporter.export("freeze", self.target, "blocks"))
+        self.assertIn("--keep-larger", calls[1])
+        self.assert_only("frozen")
+
+    def test_second_temp_file_for_merge_fails(self):
+        self.target.write_text("{}", encoding="utf-8")
+        self.answer(0)
+        real_mkstemp = self.module.tempfile.mkstemp
+        made = []
+
+        def once(*args, **kwargs):
+            if made:
+                raise OSError("full")
+            made.append(1)
+            return real_mkstemp(*args, **kwargs)
+
+        with mock.patch.object(self.module.tempfile, "mkstemp", side_effect=once):
+            self.assertFalse(self.exporter.export("merge", self.target, "blocks"))
+        self.assert_only("failed")
+
+    def test_merged_file_that_cannot_replace_the_export(self):
+        self.target.write_text("{}", encoding="utf-8")
+        self.answer(0, 0)
+        with mock.patch.object(self.module.os, "replace", side_effect=OSError("busy")):
+            self.assertFalse(self.exporter.export("merge", self.target, "blocks"))
+        self.assertIn("nicht uebernommen", self.log.lines[-1])
+        self.assert_only("failed")
+
+    def test_freeze_regression_is_frozen(self):
+        self.target.write_text("{}", encoding="utf-8")
+        self.answer(0, 0, self.module.REGRESSION)
+        self.assertTrue(self.exporter.export("freeze", self.target, "blocks"))
+        self.assert_only("frozen")
+
+    def test_successful_merge_is_installed(self):
+        self.target.write_text("{}", encoding="utf-8")
+        self.answer(0, 0, 0)
+        self.assertTrue(self.exporter.export("merge", self.target, "blocks"))
+        self.assertTrue(any(line.startswith("MERGE") for line in self.log.lines))
+        self.assert_only("ok")
+
+    def test_windows_skips_chmod(self):
+        self.answer(0, 0, 0)
+        with mock.patch.object(self.module.exportlib, "IS_WINDOWS", True), \
+                mock.patch.object(self.module.os, "chmod") as chmod:
+            self.assertTrue(self.exporter.export("strict", self.target, "blocks"))
+        chmod.assert_not_called()
+        self.assert_only("ok")
+
+    def test_unlink_quietly_ignores_missing_and_none(self):
+        self.module.Exporter._unlink_quietly(None)
+        self.module.Exporter._unlink_quietly(str(self.data / "missing"))
 
 
 if __name__ == "__main__":

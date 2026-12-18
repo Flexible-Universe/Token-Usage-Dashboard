@@ -22,7 +22,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import BASE_DIR, make_stub, minimal_path
+from tests.helpers import BASE_DIR, coverage_env, make_stub, minimal_path
 
 SCRIPT = BASE_DIR / "install.py"
 IS_MACOS = sys.platform == "darwin"
@@ -43,6 +43,7 @@ def bare_env(home: Path) -> dict[str, str]:
            "CCUSAGE_SEARCH_DIRS": "", "RTK_SEARCH_DIRS": ""}
     if os.name == "nt":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
+    env.update(coverage_env())
     return env
 
 

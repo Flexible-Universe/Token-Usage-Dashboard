@@ -10,7 +10,7 @@
 /* Token-Usage-Dashboard: Frontend. Spricht ausschliesslich ueber /api/... */
 'use strict';
 
-const HAS_CHARTS = typeof window.Chart !== 'undefined';
+const HAS_CHARTS = window.Chart !== undefined;
 
 // The formatters follow the active language and are therefore rebuilt on
 // every language change instead of being fixed at load time.
@@ -78,12 +78,17 @@ let metricsRequestId = 0;
 /* ---------- Formatierung ---------- */
 function euroLessDollar(value, digits) {
   if (value === null || value === undefined || Number.isNaN(value)) return '–';
-  const fmt = digits === 0 ? nf0 : (digits === 3 ? nf3 : nf2);
+  let fmt = nf2;
+  if (digits === 0) fmt = nf0;
+  else if (digits === 3) fmt = nf3;
   return fmt.format(value) + ' $';
 }
 function num(value, digits) {
   if (value === null || value === undefined || Number.isNaN(value)) return '–';
-  return (digits === 2 ? nf2 : (digits === 1 ? nf1 : nf0)).format(value);
+  let fmt = nf0;
+  if (digits === 2) fmt = nf2;
+  else if (digits === 1) fmt = nf1;
+  return fmt.format(value);
 }
 function pct(value) {
   if (value === null || value === undefined || Number.isNaN(value)) return '–';
@@ -101,14 +106,14 @@ function catalog() {
 // no fallback to German: a missing English text has to be noticeable.
 function t(key, params) {
   const strings = catalog().strings;
-  if (!Object.prototype.hasOwnProperty.call(strings, key)) {
+  if (!Object.hasOwn(strings, key)) {
     console.warn('i18n: unknown key ' + key);
     return '⟨' + key + '⟩';
   }
   const values = params || {};
-  return strings[key].replace(/\{([a-zA-Z0-9_]+)(?::([a-z0-9]+))?\}/g,
+  return strings[key].replace(/\{(\w+)(?::([a-z0-9]+))?\}/g,
     (match, name, spec) => {
-      if (!Object.prototype.hasOwnProperty.call(values, name)) {
+      if (!Object.hasOwn(values, name)) {
         console.warn('i18n: missing parameter ' + name + ' for ' + key);
         return match;
       }
@@ -219,7 +224,7 @@ function defaultRange(data = state.data) {
   const now = new Date();
   const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()]
     .map((part) => String(part).padStart(2, '0')).join('-');
-  const first = data && data.range && data.range.from;
+  const first = data?.range?.from;
   return { from: first && first < today ? first : today, to: today };
 }
 
@@ -310,8 +315,8 @@ const TABS = ['overview', 'projects', 'sessions', 'blocks', 'rtk'];
 const MEASURES = ['cost', 'tokens'];
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 // Mirrors insights.SESSION_SORT_FIELDS; the backend rejects anything else.
-const SESSION_SORT_KEYS = ['start', 'duration', 'project', 'cost', 'tokens'];
-const SESSION_SORT_DIRS = ['asc', 'desc'];
+const SESSION_SORT_KEYS = new Set(['start', 'duration', 'project', 'cost', 'tokens']);
+const SESSION_SORT_DIRS = new Set(['asc', 'desc']);
 
 function isIsoDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -335,13 +340,34 @@ function safeDecode(text) {
 // models is null when the key is absent ("all") and [] for "models=" ("none").
 // Undecodable or empty model entries stay in the list as unusable names, so a
 // non-empty list is never mistaken for "none".
-function parseViewHash(hash) {
+function splitHash(hash) {
   const values = {};
   String(hash || '').replace(/^#/, '').split('&').forEach((pair) => {
     const index = pair.indexOf('=');
     if (index <= 0) return;
     values[pair.slice(0, index)] = pair.slice(index + 1);
   });
+  return values;
+}
+
+// "cost-desc" -> { key: 'cost', dir: 'desc', ok: true }; split at the last
+// dash, so a key may contain one.
+function parseSessionsSort(sortText) {
+  const split = (sortText || '').lastIndexOf('-');
+  const key = split > 0 ? sortText.slice(0, split) : '';
+  const dir = split > 0 ? sortText.slice(split + 1) : '';
+  return { key, dir, ok: SESSION_SORT_KEYS.has(key) && SESSION_SORT_DIRS.has(dir) };
+}
+
+function isValidPage(pageText) {
+  // The digit cap keeps Number exact; a larger value would reach the
+  // backend in exponent notation and be answered with a 400.
+  return /^[1-9]\d{0,8}$/.test(pageText || '')
+    && Number.isSafeInteger(Number(pageText));
+}
+
+function parseViewHash(hash) {
+  const values = splitHash(hash);
   const decoded = (key) => (key in values ? safeDecode(values[key]) : null);
   const tab = decoded('tab');
   const period = decoded('period');
@@ -353,38 +379,36 @@ function parseViewHash(hash) {
     models = values.models === '' ? [] : values.models.split(',').map(safeDecode);
   }
   const project = decoded('project');
-  const sortText = decoded('sort');
+  const sort = parseSessionsSort(decoded('sort'));
   const pageText = decoded('page');
-  const split = (sortText || '').lastIndexOf('-');
-  const sortKey = split > 0 ? sortText.slice(0, split) : '';
-  const sortDir = split > 0 ? sortText.slice(split + 1) : '';
-  const sortOk = SESSION_SORT_KEYS.includes(sortKey) && SESSION_SORT_DIRS.includes(sortDir);
-  // The digit cap keeps Number exact; a larger value would reach the
-  // backend in exponent notation and be answered with a 400.
-  const pageOk = /^[1-9]\d{0,8}$/.test(pageText || '')
-    && Number.isSafeInteger(Number(pageText));
+  const pageOk = isValidPage(pageText);
   const periodOk = period === 'all' || period === 'custom' || MONTH_PATTERN.test(period || '');
-  const invalid = [];
-  if ('tab' in values && !TABS.includes(tab)) invalid.push('tab');
-  if ('period' in values && !periodOk) invalid.push('period');
-  if ('measure' in values && !MEASURES.includes(measure)) invalid.push('measure');
-  if ('from' in values && !(from && isIsoDate(from))) invalid.push('from');
-  if ('to' in values && !(to && isIsoDate(to))) invalid.push('to');
-  if ('project' in values && project === null) invalid.push('project');
-  if ('sort' in values && !sortOk) invalid.push('sort');
-  if ('page' in values && !pageOk) invalid.push('page');
+  const fromOk = Boolean(from && isIsoDate(from));
+  const toOk = Boolean(to && isIsoDate(to));
+  // Insertion order is the order of the warnings.
+  const valid = {
+    tab: TABS.includes(tab),
+    period: periodOk,
+    measure: MEASURES.includes(measure),
+    from: fromOk,
+    to: toOk,
+    project: project !== null,
+    sort: sort.ok,
+    page: pageOk
+  };
+  const invalid = Object.keys(valid).filter((key) => key in values && !valid[key]);
   return {
     sessions: {
-      project: project === null ? SESSIONS_DEFAULT_VIEW.project : project,
-      sort: sortOk ? sortKey : SESSIONS_DEFAULT_VIEW.sort,
-      dir: sortOk ? sortDir : SESSIONS_DEFAULT_VIEW.dir,
+      project: project ?? SESSIONS_DEFAULT_VIEW.project,
+      sort: sort.ok ? sort.key : SESSIONS_DEFAULT_VIEW.sort,
+      dir: sort.ok ? sort.dir : SESSIONS_DEFAULT_VIEW.dir,
       page: pageOk ? Number(pageText) : SESSIONS_DEFAULT_VIEW.page
     },
-    tab: TABS.includes(tab) ? tab : TABS[0],
+    tab: valid.tab ? tab : TABS[0],
     period: periodOk ? period : 'all',
-    from: from && isIsoDate(from) ? from : '',
-    to: to && isIsoDate(to) ? to : '',
-    measure: MEASURES.includes(measure) ? measure : MEASURES[0],
+    from: fromOk ? from : '',
+    to: toOk ? to : '',
+    measure: valid.measure ? measure : MEASURES[0],
     models,
     invalid
   };
@@ -425,7 +449,7 @@ function resolveView(raw, data) {
   // only known after /api/sessions answers (see checkSessionsView).
   return {
     view: { tab: raw.tab, period, from, to, measure: raw.measure, models },
-    sessions: Object.assign({}, raw.sessions || SESSIONS_DEFAULT_VIEW),
+    sessions: { ...(raw.sessions || SESSIONS_DEFAULT_VIEW) },
     fallbacks
   };
 }
@@ -436,8 +460,7 @@ function formatViewHash(view, allModels, sessionsView = SESSIONS_DEFAULT_VIEW) {
   if (view.tab !== TABS[0]) parts.push('tab=' + encodeURIComponent(view.tab));
   if (view.period !== 'all') parts.push('period=' + encodeURIComponent(view.period));
   if (view.period === 'custom') {
-    parts.push('from=' + encodeURIComponent(view.from));
-    parts.push('to=' + encodeURIComponent(view.to));
+    parts.push('from=' + encodeURIComponent(view.from), 'to=' + encodeURIComponent(view.to));
   }
   if (view.measure !== MEASURES[0]) parts.push('measure=' + encodeURIComponent(view.measure));
   const selected = new Set(view.models);
@@ -524,20 +547,24 @@ function applyViewFromHash() {
   }
 }
 
+// Snapshot of everything that needs new metrics when it changes.
+function filterKey() {
+  return JSON.stringify([state.period, state.from, state.to,
+    [...state.selectedModels].sort((a, b) => a.localeCompare(b))]);
+}
+
 function onHashNavigation() {
   if (!state.data) return;
   if (location.hash === appliedHash) return;
-  const before = JSON.stringify([
-    state.period, state.from, state.to, [...state.selectedModels].sort()]);
+  const before = filterKey();
   const measureBefore = state.measure;
   const tabBefore = state.tab;
   const sessionsBefore = JSON.stringify(state.sessionsView);
   applyViewFromHash();
   buildModelFilter(state.data);
-  const after = JSON.stringify([
-    state.period, state.from, state.to, [...state.selectedModels].sort()]);
+  const after = filterKey();
   if (before !== after) {
-    refreshMetrics();
+    void refreshMetrics();
     return;
   }
   // The measure only changes how loaded data is drawn, as in its own handler.
@@ -627,13 +654,28 @@ function sortRows(rows, key, dir, locale) {
   });
 }
 
+function agentLabel(agent) {
+  if (agent === 'claude') return t('ui.agent.claude');
+  if (agent === 'codex') return t('ui.agent.codex');
+  return agent;
+}
+
+function projectRowLabel(kind, row) {
+  if (kind === 'main') return t('ui.projects.main');
+  if (kind === 'rest') return t('ui.projects.rest', { count: row.count });
+  if (kind === 'worktree') return row.worktreeLabel;
+  return row.projectLabel;
+}
+
 // Keeps the arrow (drawn from aria-sort in CSS) in step with state.sort;
 // every local renderer calls it so arrow and row order cannot drift apart.
 function applySortAria(tableId, current = state.sort[tableId]) {
   document.querySelectorAll(`#${tableId} thead th[data-sort]`).forEach((th) => {
-    const active = th.dataset.sort === current.key;
-    th.setAttribute('aria-sort',
-      active ? (current.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    let sortState = 'none';
+    if (th.dataset.sort === current.key) {
+      sortState = current.dir === 'asc' ? 'ascending' : 'descending';
+    }
+    th.setAttribute('aria-sort', sortState);
   });
 }
 
@@ -694,7 +736,9 @@ function projectTableRows(table, sort, expanded, locale) {
     out.push({ level: 0, kind: 'repo', row });
     if (!row.children || !expanded.has(row.project)) return;
     row.children.forEach((child) => {
-      const kind = child.isMain ? 'main' : child.isRest ? 'rest' : 'worktree';
+      let kind = 'worktree';
+      if (child.isMain) kind = 'main';
+      else if (child.isRest) kind = 'rest';
       out.push({ level: 1, kind, row: child });
     });
   });
@@ -744,9 +788,7 @@ function renderProjects() {
       name.appendChild(document.createTextNode(' '));
     }
     const label = document.createElement('span');
-    label.textContent = kind === 'main' ? t('ui.projects.main')
-      : kind === 'rest' ? t('ui.projects.rest', { count: row.count })
-      : kind === 'worktree' ? row.worktreeLabel : row.projectLabel;
+    label.textContent = projectRowLabel(kind, row);
     name.appendChild(label);
     name.title = row.project;
     tr.appendChild(name);
@@ -774,23 +816,27 @@ function renderProjects() {
         borderWidth: 0
       }))
     },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: {
           callbacks: {
             label: (c) => c.parsed.y === null ? null : `${c.dataset.label}: ${measureValue(c.parsed.y)}`,
             footer: stackFooter
           }
         }
-      }),
-      scales: Object.assign({}, base.scales, {
-        x: Object.assign({}, base.scales.x, { stacked: true }),
-        y: Object.assign({}, base.scales.y, {
+      },
+      scales: {
+        ...base.scales,
+        x: { ...base.scales.x, stacked: true },
+        y: {
+          ...base.scales.y,
           stacked: true,
           title: { display: true, text: measureLabel(), color: base.__muted }
-        })
-      })
-    })
+        }
+      }
+    }
   });
 }
 
@@ -836,8 +882,7 @@ let sessionsRequestId = 0;
 
 // Pure: returns a new view, the input stays untouched.
 function sessionsViewAfter(view, cause) {
-  return Object.assign({}, view,
-    SESSIONS_PAGE_RESET.has(cause) ? { page: 1 } : {});
+  return { ...view, ...(SESSIONS_PAGE_RESET.has(cause) ? { page: 1 } : {}) };
 }
 
 function resetSessionsPage(cause) {
@@ -911,7 +956,7 @@ async function loadSessions(reload) {
 // An unknown project is a valid filter without matches (the API echoes it
 // back), so it is kept; a clamped page number needs no new request.
 function checkSessionsView(requested, response) {
-  const view = Object.assign({}, requested);
+  const view = { ...requested };
   const reported = [];
   if (response.page.number !== view.page) {
     view.page = response.page.number;
@@ -921,7 +966,7 @@ function checkSessionsView(requested, response) {
 }
 
 function changeSessionsView(cause, change) {
-  state.sessionsView = sessionsViewAfter(Object.assign({}, state.sessionsView, change), cause);
+  state.sessionsView = sessionsViewAfter({ ...state.sessionsView, ...change }, cause);
   syncHash('push');
   loadSessions(false).catch((e) => showFatal(e.message));
 }
@@ -1008,8 +1053,10 @@ function renderSessions() {
         borderWidth: 0
       }]
     },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: {
           callbacks: {
             label: (c) => {
@@ -1019,17 +1066,19 @@ function renderSessions() {
             }
           }
         }
-      }),
-      scales: Object.assign({}, base.scales, {
-        y: Object.assign({}, base.scales.y, {
+      },
+      scales: {
+        ...base.scales,
+        y: {
+          ...base.scales.y,
           title: {
             display: true,
             text: useCost ? t('ui.sessions.hist.axis.cost') : t('ui.sessions.hist.axis.count'),
             color: base.__muted
           }
-        })
-      })
-    })
+        }
+      }
+    }
   });
 }
 
@@ -1106,19 +1155,22 @@ function renderBlocks() {
         }
       ]
     },
-    options: Object.assign({}, base, {
-      scales: Object.assign({}, base.scales, {
-        y: Object.assign({}, base.scales.y, {
+    options: {
+      ...base,
+      scales: {
+        ...base.scales,
+        y: {
+          ...base.scales.y,
           title: { display: true, text: measureLabel(), color: base.__muted }
-        }),
+        },
         y1: {
           position: 'right',
           ticks: { color: base.__muted, callback: (v) => nf0.format(v) + ' $' },
           grid: { drawOnChartArea: false },
           title: { display: true, text: t('ui.blocks.chart.axis.burn'), color: base.__muted }
         }
-      })
-    })
+      }
+    }
   });
 }
 
@@ -1162,7 +1214,7 @@ function renderRtk() {
   document.getElementById('rtk-note-filter').textContent = t('ui.rtk.note.filter');
   const cov = payload.coverage;
   document.getElementById('rtk-note-coverage').textContent =
-    (cov && cov.from && cov.to)
+    (cov?.from && cov.to)
       ? t('ui.rtk.note.coverage', { from: cov.from, to: cov.to })
       : t('ui.rtk.note.nodata');
 
@@ -1194,19 +1246,22 @@ function renderRtk() {
         }
       ]
     },
-    options: Object.assign({}, base, {
-      scales: Object.assign({}, base.scales, {
-        y: Object.assign({}, base.scales.y, {
+    options: {
+      ...base,
+      scales: {
+        ...base.scales,
+        y: {
+          ...base.scales.y,
           title: { display: true, text: t('ui.rtk.chart.saved'), color: base.__muted }
-        }),
+        },
         y1: {
           position: 'right', min: 0, max: 100,
           ticks: { color: base.__muted, callback: (v) => nf0.format(v) + ' %' },
           grid: { drawOnChartArea: false },
           title: { display: true, text: t('ui.rtk.chart.rate'), color: base.__muted }
         }
-      })
-    })
+      }
+    }
   });
 }
 
@@ -1239,13 +1294,13 @@ function issueText(issue) {
 // invite one elsewhere.
 function applyStaticTexts() {
   document.querySelectorAll('[data-i18n]').forEach((node) => {
-    node.textContent = t(node.getAttribute('data-i18n'));
+    node.textContent = t(node.dataset.i18n);
   });
   document.querySelectorAll('[data-i18n-title]').forEach((node) => {
-    node.setAttribute('title', t(node.getAttribute('data-i18n-title')));
+    node.setAttribute('title', t(node.dataset.i18nTitle));
   });
   document.querySelectorAll('[data-i18n-aria]').forEach((node) => {
-    node.setAttribute('aria-label', t(node.getAttribute('data-i18n-aria')));
+    node.setAttribute('aria-label', t(node.dataset.i18nAria));
   });
   document.title = t('ui.app.title');
 }
@@ -1260,7 +1315,8 @@ function storedLang() {
   try {
     const code = window.localStorage.getItem(LANG_STORAGE_KEY);
     return window.I18N[code] ? code : null;
-  } catch (error) {
+  } catch {
+    // Blocked storage only means no remembered language (see above).
     return null;
   }
 }
@@ -1334,7 +1390,7 @@ function renderVersion(data) {
   const line = document.getElementById('app-version');
   const view = versionView(data.app);
   line.textContent = view ? t(view.key, view.params) : '';
-  if (view && view.commit) {
+  if (view?.commit) {
     const code = document.createElement('code');
     code.textContent = view.commit;
     line.appendChild(code);
@@ -1442,15 +1498,15 @@ const EXPORT_RANK = { error: 3, warn: 2, ok: 1, unknown: 0 };
 // runtime comes from /api/data: the interpreter the dashboard runs on and
 // whether the host is Windows, where the command is written for PowerShell.
 function gapRiskCommand(directory, lookbackDays, runtime) {
-  const windows = Boolean(runtime && runtime.windows);
-  const python = (runtime && runtime.python) || (windows ? 'py' : 'python3');
+  const windows = Boolean(runtime?.windows);
+  const python = runtime?.python || (windows ? 'py' : 'python3');
   const script = directory + (windows ? '\\bin\\' : '/bin/') + 'ccusage-export.py';
   // Single quotes keep both shells from interpreting anything inside;
   // only the quote itself needs care. PowerShell also takes the typographic
   // single quotes as quotes, so they are doubled too.
   const quote = windows
     ? (value) => "'" + value.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&") + "'"
-    : (value) => "'" + value.replace(/'/g, "'\\''") + "'";
+    : (value) => "'" + value.replaceAll("'", String.raw`'\''`) + "'";
   return (windows ? '& ' : '') + quote(python) + ' ' + quote(script) +
     ' weekly --data-dir ' + quote(directory) + ' --lookback-days ' + lookbackDays;
 }
@@ -1501,7 +1557,7 @@ function relativeAge(hours) {
 
 function renderExportState(health) {
   const button = document.getElementById('export-state');
-  const summary = summarizeExports(health && health.exports);
+  const summary = summarizeExports(health?.exports);
   if (!summary) { button.hidden = true; return; }
   let text;
   if (summary.state === 'ok') {
@@ -1572,7 +1628,8 @@ function renderFiles(data) {
   const sort = state.sort['file-table'];
   // Totals are nested and absent for some files; flatten them so the sort
   // key addresses a plain field and a missing value sorts last.
-  const files = data.files.map((file) => Object.assign({}, file, {
+  const files = data.files.map((file) => ({
+    ...file,
     totalTokens: file.hasTotals ? file.totals.totalTokens : null,
     totalCost: file.hasTotals ? file.totals.totalCost : null
   }));
@@ -1679,7 +1736,7 @@ function buildModelFilter(data) {
       else state.selectedModels.delete(model);
       resetSessionsPage('models');
       syncHash('push');
-      refreshMetrics();
+      void refreshMetrics();
     });
     const swatch = document.createElement('span');
     swatch.className = 'swatch';
@@ -1694,7 +1751,7 @@ function setModels(filterFn) {
   buildModelFilter(state.data);
   resetSessionsPage('models');
   syncHash('push');
-  refreshMetrics();
+  void refreshMetrics();
 }
 
 /* ---------- Kennzahlen ---------- */
@@ -1929,17 +1986,21 @@ function renderCumulative(m) {
   mount('chart-cumulative', {
     type: 'line',
     data: { labels: m.cumulativeByMonth.labels.map((d) => t('ui.overview.cumulative.day', { day: d })), datasets },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${euroLessDollar(c.parsed.y, 2)}` } }
-      }),
-      scales: Object.assign({}, base.scales, {
-        y: Object.assign({}, base.scales.y, {
+      },
+      scales: {
+        ...base.scales,
+        y: {
+          ...base.scales.y,
           title: { display: true, text: t('ui.overview.cumulative.axis'), color: base.__muted },
           ticks: { color: base.__muted, callback: (v) => nf0.format(v) + ' $' }
-        })
-      })
-    })
+        }
+      }
+    }
   });
 }
 
@@ -1955,27 +2016,30 @@ function renderStacked(m) {
   mount('chart-stacked', {
     type: 'bar',
     data: { labels: m.stackedByModel.labels.map(formatDate), datasets },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: {
           callbacks: {
             label: (c) => c.parsed.y === null ? null : `${c.dataset.label}: ${measureValue(c.parsed.y)}`,
             footer: stackFooter
           }
         }
-      }),
+      },
       scales: {
-        x: Object.assign({}, base.scales.x, { stacked: true }),
-        y: Object.assign({}, base.scales.y, {
+        x: { ...base.scales.x, stacked: true },
+        y: {
+          ...base.scales.y,
           stacked: true,
           title: { display: true, text: measureLabel(), color: base.__muted },
           ticks: {
             color: base.__muted,
             callback: (v) => key === 'cost' ? nf0.format(v) + ' $' : nf0.format(v)
           }
-        })
+        }
       }
-    })
+    }
   });
 }
 
@@ -2000,17 +2064,21 @@ function renderCpm(m) {
         }
       ]
     },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${euroLessDollar(c.parsed.y, 3)}` } }
-      }),
-      scales: Object.assign({}, base.scales, {
-        y: Object.assign({}, base.scales.y, {
+      },
+      scales: {
+        ...base.scales,
+        y: {
+          ...base.scales.y,
           title: { display: true, text: t('ui.overview.cpm.axis'), color: base.__muted },
           ticks: { color: base.__muted, callback: (v) => nf2.format(v) + ' $' }
-        })
-      })
-    })
+        }
+      }
+    }
   });
 }
 
@@ -2035,8 +2103,10 @@ function renderPareto(m) {
         }
       ]
     },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: {
           callbacks: {
             label: (c) => c.dataset.yAxisID === 'y1'
@@ -2044,7 +2114,7 @@ function renderPareto(m) {
               : `${measureLabel()}: ${measureValue(c.parsed.y)}`
           }
         }
-      }),
+      },
       scales: {
         x: { ticks: { color: base.__muted, maxRotation: 60, minRotation: 45, font: { size: 10 } },
              grid: { color: base.__line } },
@@ -2059,7 +2129,7 @@ function renderPareto(m) {
           grid: { drawOnChartArea: false }
         }
       }
-    })
+    }
   });
 }
 
@@ -2085,7 +2155,8 @@ function renderTimeline(m) {
         borderWidth: 0, borderSkipped: false
       }]
     },
-    options: Object.assign({}, base, {
+    options: {
+      ...base,
       indexAxis: 'y',
       plugins: {
         legend: { display: false },
@@ -2107,7 +2178,7 @@ function renderTimeline(m) {
         },
         y: { ticks: { color: base.__muted, font: { size: 11 } }, grid: { display: false } }
       }
-    })
+    }
   });
 }
 
@@ -2124,17 +2195,21 @@ function renderReload(m) {
         borderWidth: 1.8, pointRadius: 0, spanGaps: false, tension: 0.15
       }]
     },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: { callbacks: { label: (c) => t('ui.overview.reload.axis') + ' ' + num(c.parsed.y, 1) } }
-      }),
-      scales: Object.assign({}, base.scales, {
-        y: Object.assign({}, base.scales.y, {
+      },
+      scales: {
+        ...base.scales,
+        y: {
+          ...base.scales.y,
           title: { display: true, text: t('ui.overview.reload.axis'), color: base.__muted },
           ticks: { color: base.__muted, callback: (v) => nf0.format(v) }
-        })
-      })
-    })
+        }
+      }
+    }
   });
 }
 
@@ -2155,40 +2230,43 @@ function renderAgents(m) {
     data: {
       labels: split.labels.map(formatDate),
       datasets: split.datasets.map((set, index) => ({
-        label: set.label === 'claude' ? t('ui.agent.claude')
-          : (set.label === 'codex' ? t('ui.agent.codex') : set.label),
+        label: agentLabel(set.label),
         data: set[key],
         backgroundColor: PALETTE[index % PALETTE.length],
         borderWidth: 0
       }))
     },
-    options: Object.assign({}, base, {
-      plugins: Object.assign({}, base.plugins, {
+    options: {
+      ...base,
+      plugins: {
+        ...base.plugins,
         tooltip: {
           callbacks: {
             label: (c) => c.parsed.y === null ? null : `${c.dataset.label}: ${measureValue(c.parsed.y)}`,
             footer: stackFooter
           }
         }
-      }),
-      scales: Object.assign({}, base.scales, {
-        x: Object.assign({}, base.scales.x, { stacked: true }),
-        y: Object.assign({}, base.scales.y, {
+      },
+      scales: {
+        ...base.scales,
+        x: { ...base.scales.x, stacked: true },
+        y: {
+          ...base.scales.y,
           stacked: true,
           title: { display: true, text: measureLabel(), color: base.__muted }
-        })
-      })
-    })
+        }
+      }
+    }
   });
 }
 
 /* ---------- Ereignisse ---------- */
-document.getElementById('reload').addEventListener('click', () => loadAll(true));
+document.getElementById('reload').addEventListener('click', () => { void loadAll(true); });
 document.getElementById('period').addEventListener('change', (event) => {
   applyPeriod(event.target.value);
   resetSessionsPage('period');
   syncHash('push');
-  refreshMetrics();
+  void refreshMetrics();
 });
 function refreshCustomRange() {
   const from = document.getElementById('date-from').value;
@@ -2198,7 +2276,7 @@ function refreshCustomRange() {
   state.to = to;
   resetSessionsPage('period');
   syncHash('replace');
-  refreshMetrics();
+  void refreshMetrics();
 }
 document.getElementById('date-from').addEventListener('input', refreshCustomRange);
 document.getElementById('date-to').addEventListener('input', refreshCustomRange);
@@ -2239,12 +2317,12 @@ window.addEventListener('popstate', onHashNavigation);
 window.addEventListener('hashchange', onHashNavigation);
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') refreshHealth();
+  if (document.visibilityState === 'visible') void refreshHealth();
 });
 
 // A tab that stays visible would otherwise never see overdue or gap_risk.
 setInterval(() => {
-  if (document.visibilityState === 'visible') refreshHealth();
+  if (document.visibilityState === 'visible') void refreshHealth();
 }, HEALTH_REFRESH_MS);
 
 document.getElementById('export-state').addEventListener('click', () => {
@@ -2273,4 +2351,5 @@ buildFormatters(state.locale);
 applyStaticTexts();
 buildLangSelect();
 applyTab(parseViewHash(location.hash).tab);
-loadAll(false);
+// A classic script, not a module: top-level await is not available here.
+void loadAll(false); // NOSONAR

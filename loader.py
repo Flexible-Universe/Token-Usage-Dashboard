@@ -120,6 +120,23 @@ def load_config(config_path: Path) -> tuple[dict, list[str]]:
             f"Standardwerten angelegt. Bitte [data].directory pruefen."
         )
 
+    config = _merge_with_defaults(_read_toml(config_path), config_path, notes)
+
+    port = config["server"]["port"]
+    if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+        notes.append(
+            f"HINWEIS: [server].port = {port!r} ist ungueltig, verwende "
+            f"{DEFAULT_CONFIG['server']['port']}."
+        )
+        config["server"]["port"] = DEFAULT_CONFIG["server"]["port"]
+
+    if not isinstance(config["server"]["open_browser"], bool):
+        config["server"]["open_browser"] = bool(config["server"]["open_browser"])
+
+    return config, notes
+
+
+def _read_toml(config_path: Path) -> dict:
     try:
         with config_path.open("rb") as handle:
             raw = tomllib.load(handle)
@@ -134,7 +151,11 @@ def load_config(config_path: Path) -> tuple[dict, list[str]]:
 
     if not isinstance(raw, dict):
         raise ConfigError(f"Konfigurationsdatei {config_path} ist unbrauchbar.")
+    return raw
 
+
+def _merge_with_defaults(raw: dict, config_path: Path, notes: list[str]) -> dict:
+    """Known keys from raw over the defaults; unknown keys are dropped."""
     config = {
         "data": dict(DEFAULT_CONFIG["data"]),
         "server": dict(DEFAULT_CONFIG["server"]),
@@ -152,19 +173,7 @@ def load_config(config_path: Path) -> tuple[dict, list[str]]:
         for key, value in values.items():
             if key in config[section]:
                 config[section][key] = value
-
-    port = config["server"]["port"]
-    if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
-        notes.append(
-            f"HINWEIS: [server].port = {port!r} ist ungueltig, verwende "
-            f"{DEFAULT_CONFIG['server']['port']}."
-        )
-        config["server"]["port"] = DEFAULT_CONFIG["server"]["port"]
-
-    if not isinstance(config["server"]["open_browser"], bool):
-        config["server"]["open_browser"] = bool(config["server"]["open_browser"])
-
-    return config, notes
+    return config
 
 
 def resolve_data_directory(config: dict, config_path: Path) -> Path:
@@ -250,6 +259,28 @@ def agent_for_model(model_name: str) -> str:
     return "codex" if str(model_name).startswith("gpt-") else "claude"
 
 
+def _day_agents(raw: dict, models_used: list[str]) -> list[str]:
+    metadata = raw.get("metadata")
+    agents = []
+    if isinstance(metadata, dict) and isinstance(metadata.get("agents"), list):
+        agents = sorted({str(a) for a in metadata["agents"]})
+    return agents or sorted({agent_for_model(m) for m in models_used}) or ["claude"]
+
+
+def _agent_breakdowns(raw: dict) -> list[dict]:
+    agent_rows = raw.get("agents")
+    if not isinstance(agent_rows, list):
+        return []
+    return [
+        {
+            "agent": str(entry.get("agent") or "unbekannt"),
+            "totalCost": _as_float(entry.get("totalCost")),
+            "totalTokens": _as_int(entry.get("totalTokens")),
+        }
+        for entry in agent_rows if isinstance(entry, dict)
+    ]
+
+
 def normalize_day(raw: dict, source: str) -> dict | None:
     """Normalisiert einen ``daily``-Eintrag beider Schema-Varianten."""
     if not isinstance(raw, dict):
@@ -275,32 +306,13 @@ def normalize_day(raw: dict, source: str) -> dict | None:
         models_used = [b["modelName"] for b in normalized_breakdowns]
     models_used = sorted({str(m) for m in models_used})
 
-    metadata = raw.get("metadata")
-    agents = []
-    if isinstance(metadata, dict) and isinstance(metadata.get("agents"), list):
-        agents = sorted({str(a) for a in metadata["agents"]})
-    if not agents:
-        agents = sorted({agent_for_model(m) for m in models_used}) or ["claude"]
-
-    agent_rows = raw.get("agents")
-    agent_breakdowns = []
-    if isinstance(agent_rows, list):
-        for entry in agent_rows:
-            if not isinstance(entry, dict):
-                continue
-            agent_breakdowns.append({
-                "agent": str(entry.get("agent") or "unbekannt"),
-                "totalCost": _as_float(entry.get("totalCost")),
-                "totalTokens": _as_int(entry.get("totalTokens")),
-            })
-
     day = {
         "date": day_date,
         "month": day_date[:7],
         "day": int(day_date[8:10]),
         "agent": str(raw.get("agent") or "all"),
-        "agents": agents,
-        "agentBreakdowns": agent_breakdowns,
+        "agents": _day_agents(raw, models_used),
+        "agentBreakdowns": _agent_breakdowns(raw),
         "modelsUsed": models_used,
         "modelBreakdowns": normalized_breakdowns,
         "totalCost": _as_float(raw.get("totalCost")),
@@ -315,7 +327,7 @@ def normalize_day(raw: dict, source: str) -> dict | None:
 
 
 def normalize_totals(raw) -> dict:
-    totals = {field: 0 for field in TOKEN_FIELDS}
+    totals = dict.fromkeys(TOKEN_FIELDS, 0)
     totals["totalTokens"] = 0
     totals["totalCost"] = 0.0
     if isinstance(raw, dict):
@@ -397,11 +409,8 @@ def load_directory(directory: Path) -> dict:
 # Plausibilitaetspruefung
 # --------------------------------------------------------------------------
 
-def check_plausibility(dataset: dict) -> dict:
-    """Prueft Tages- und Dateisummen. Ergebnis fuer den Statusbereich im UI."""
-    days = dataset["days"]
-    issues: list[dict] = []
-
+def _check_days(days: list[dict], issues: list[dict]) -> tuple[int, int]:
+    """(days with matching token sum, days with matching cost sum)."""
     token_ok = 0
     cost_ok = 0
     for day in days:
@@ -427,42 +436,51 @@ def check_plausibility(dataset: dict) -> dict:
                 "params": {"breakdownCost": breakdown_cost,
                            "totalCost": day["totalCost"]},
             })
+    return token_ok, cost_ok
 
-    file_checks = []
-    for info in dataset["files"]:
-        if not info["accepted"]:
-            continue
-        month_days = [d for d in days if d["sourceFile"] == info["name"]]
-        summed = {field: sum(d[field] for d in month_days) for field in TOKEN_FIELDS}
-        summed["totalTokens"] = sum(d["totalTokens"] for d in month_days)
-        summed["totalCost"] = sum(d["totalCost"] for d in month_days)
-        ok = True
-        if info["hasTotals"]:
-            for field in (*TOKEN_FIELDS, "totalTokens"):
-                if summed[field] != info["totals"][field]:
-                    ok = False
-                    issues.append({
-                        "level": "warn", "scope": "file", "key": info["name"],
-                        "code": "check.file.field_mismatch",
-                        "params": {"field": field, "summed": summed[field],
-                                   "total": info["totals"][field]},
-                    })
-            if abs(summed["totalCost"] - info["totals"]["totalCost"]) > COST_TOLERANCE:
-                ok = False
-                issues.append({
-                    "level": "warn", "scope": "file", "key": info["name"],
-                    "code": "check.file.cost_mismatch",
-                    "params": {"summed": summed["totalCost"],
-                               "total": info["totals"]["totalCost"]},
-                })
-        else:
+
+def _check_file(info: dict, days: list[dict], issues: list[dict]) -> dict:
+    month_days = [d for d in days if d["sourceFile"] == info["name"]]
+    summed = {field: sum(d[field] for d in month_days) for field in TOKEN_FIELDS}
+    summed["totalTokens"] = sum(d["totalTokens"] for d in month_days)
+    summed["totalCost"] = sum(d["totalCost"] for d in month_days)
+    if not info["hasTotals"]:
+        issues.append({
+            "level": "warn", "scope": "file", "key": info["name"],
+            "code": "check.file.totals_missing",
+            "params": {},
+        })
+        return {"file": info["name"], "ok": False, "sums": summed}
+
+    ok = True
+    for field in (*TOKEN_FIELDS, "totalTokens"):
+        if summed[field] != info["totals"][field]:
             ok = False
             issues.append({
                 "level": "warn", "scope": "file", "key": info["name"],
-                "code": "check.file.totals_missing",
-                "params": {},
+                "code": "check.file.field_mismatch",
+                "params": {"field": field, "summed": summed[field],
+                           "total": info["totals"][field]},
             })
-        file_checks.append({"file": info["name"], "ok": ok, "sums": summed})
+    if abs(summed["totalCost"] - info["totals"]["totalCost"]) > COST_TOLERANCE:
+        ok = False
+        issues.append({
+            "level": "warn", "scope": "file", "key": info["name"],
+            "code": "check.file.cost_mismatch",
+            "params": {"summed": summed["totalCost"],
+                       "total": info["totals"]["totalCost"]},
+        })
+    return {"file": info["name"], "ok": ok, "sums": summed}
+
+
+def check_plausibility(dataset: dict) -> dict:
+    """Prueft Tages- und Dateisummen. Ergebnis fuer den Statusbereich im UI."""
+    days = dataset["days"]
+    issues: list[dict] = []
+
+    token_ok, cost_ok = _check_days(days, issues)
+    file_checks = [_check_file(info, days, issues)
+                   for info in dataset["files"] if info["accepted"]]
 
     for error in dataset["errors"]:
         issues.append({

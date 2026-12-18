@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
+import json
 import os
 import time
+import typing
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 from tests.helpers import (  # noqa: F401 - setzt sys.path
     BASE_DIR, breakdown, new_day, project_day, write_projects, write_week,
@@ -973,6 +977,235 @@ class CheckExtrasTests(unittest.TestCase):
                          if i["code"] == "check.rtk.duplicate_date"]
             self.assertEqual(duplicate[0]["params"]["files"],
                              ["2026-09.json", "2026-10.json"])
+
+
+class ProjectEdgeTests(unittest.TestCase):
+    def test_project_value_that_is_no_list_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            bd = [breakdown("claude-opus-5", 1, 2, 3, 4, 5.0)]
+            write_projects(Path(tmp), "2026-09", {
+                "-a-b": {"date": "2026-09-01"},
+                "-a-c": [project_day("2026-09-01", "-a-c", bd)],
+            }, totals={})
+            result = sources.load_projects(Path(tmp))
+        self.assertEqual([r["project"] for r in result["rows"]], ["-a-c"])
+        self.assertEqual(result["errors"], [{
+            "file": "2026-09.json",
+            "code": "source.projects.entry_not_an_array",
+            "params": {"file": "2026-09.json", "project": "-a-b"},
+        }])
+
+    def test_impossible_date_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            write_projects(Path(tmp), "2026-09", {
+                "-a-b": [{"date": "2026-02-30", "totalCost": 1.0}],
+            }, totals={})
+            result = sources.load_projects(Path(tmp))
+        self.assertEqual(result["rows"], [])
+        self.assertEqual(result["errors"][0]["code"], "source.projects.bad_date")
+        self.assertEqual(result["errors"][0]["params"]["index"], 0)
+
+    def test_entry_without_breakdowns_has_empty_model_lists(self):
+        with TemporaryDirectory() as tmp:
+            write_projects(Path(tmp), "2026-09", {
+                "-a-b": [{"date": "2026-09-01", "totalCost": 1.0,
+                          "modelBreakdowns": None}],
+            }, totals={})
+            row = sources.load_projects(Path(tmp))["rows"][0]
+        self.assertEqual(row["modelBreakdowns"], [])
+        self.assertEqual(row["modelsUsed"], [])
+        self.assertEqual(row["totalCost"], 1.0)
+
+    def test_models_used_falls_back_to_breakdown_names(self):
+        with TemporaryDirectory() as tmp:
+            day = project_day("2026-09-01", "-a-b",
+                              [breakdown("claude-opus-5", 1, 2, 3, 4, 5.0)])
+            del day["modelsUsed"]
+            write_projects(Path(tmp), "2026-09", {"-a-b": [day]})
+            row = sources.load_projects(Path(tmp))["rows"][0]
+        self.assertEqual(row["modelsUsed"], ["claude-opus-5"])
+
+
+class SessionEdgeTests(unittest.TestCase):
+    def test_invalid_first_activity_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            bd = [breakdown("claude-opus-5", 1, 2, 3, 4, 1.0)]
+            write_week(Path(tmp), "sessions", "2026-W36", "sessions", [
+                _session("kaputt", "-a-b", "gestern", "2026-09-01T10:00:00Z", 1.0, bd),
+                _session("ohne-id", "-a-b", "2026-09-01T09:00:00Z",
+                         "2026-09-01T10:00:00Z", 1.0, bd) | {"sessionId": ""},
+                _session("gut", "-a-b", "2026-09-01T09:00:00Z",
+                         "2026-09-01T10:00:00Z", 1.0, bd),
+            ])
+            result = sources.load_sessions(Path(tmp))
+        self.assertEqual([r["sessionId"] for r in result["rows"]], ["gut"])
+        self.assertEqual(
+            [(e["code"], e["params"]["index"]) for e in result["errors"]],
+            [("source.sessions.bad_entry", 0), ("source.sessions.bad_entry", 1)])
+        self.assertEqual(result["files"][0]["rows"], 1)
+
+    def test_non_object_entry_does_not_become_a_row(self):
+        with TemporaryDirectory() as tmp:
+            bd = [breakdown("claude-opus-5", 1, 2, 3, 4, 1.0)]
+            write_week(Path(tmp), "sessions", "2026-W36", "sessions", [
+                "keine-session",
+                _session("gut", "-a-b", "2026-09-01T09:00:00Z",
+                         "2026-09-01T10:00:00Z", 1.0, bd),
+            ])
+            result = sources.load_sessions(Path(tmp))
+        self.assertEqual([r["sessionId"] for r in result["rows"]], ["gut"])
+
+    def test_broken_week_file_is_reported_and_not_accepted(self):
+        with TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "sessions"
+            sub.mkdir()
+            (sub / "2026-W36.json").write_text("{kein json", encoding="utf-8")
+            result = sources.load_sessions(Path(tmp))
+        self.assertEqual(result["rows"], [])
+        self.assertEqual(result["errors"][0]["code"], sources.SOURCE_FILE_UNREADABLE)
+        self.assertFalse(result["files"][0]["accepted"])
+
+
+class BlockEdgeTests(unittest.TestCase):
+    def test_block_without_start_or_id_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            no_start = dict(LoadBlocksTests.BLOCK, startTime=None)
+            no_id = dict(LoadBlocksTests.BLOCK, id="")
+            write_week(Path(tmp), "blocks", "2026-W36", "blocks",
+                       [no_start, no_id, "kein-block", LoadBlocksTests.BLOCK])
+            result = sources.load_blocks(Path(tmp))
+        self.assertEqual([r["id"] for r in result["rows"]],
+                         [LoadBlocksTests.BLOCK["id"]])
+        self.assertEqual(
+            [(e["code"], e["params"]["index"]) for e in result["errors"]],
+            [("source.blocks.bad_entry", 0), ("source.blocks.bad_entry", 1)])
+
+    def test_missing_token_counts_and_end_give_zero_and_no_duration(self):
+        with TemporaryDirectory() as tmp:
+            block = dict(LoadBlocksTests.BLOCK, tokenCounts="x",
+                         endTime=None, actualEndTime=None)
+            write_week(Path(tmp), "blocks", "2026-W36", "blocks", [block])
+            row = sources.load_blocks(Path(tmp))["rows"][0]
+        self.assertEqual(row["sumTokens"], 0)
+        self.assertIsNone(row["end"])
+        self.assertIsNone(row["durationMinutes"])
+
+
+class RtkEdgeTests(unittest.TestCase):
+    def test_broken_file_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "rtk"
+            sub.mkdir()
+            (sub / "2026-09.json").write_text("{kein json", encoding="utf-8")
+            result = sources.load_rtk(Path(tmp))
+        self.assertEqual(result["rows"], [])
+        self.assertEqual(result["errors"][0]["code"], sources.SOURCE_FILE_UNREADABLE)
+        self.assertFalse(result["files"][0]["accepted"])
+
+    def test_file_without_days_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "rtk"
+            sub.mkdir()
+            (sub / "2026-09.json").write_text('{"days": {}}', encoding="utf-8")
+            result = sources.load_rtk(Path(tmp))
+        self.assertEqual(result["errors"], [{
+            "file": "2026-09.json", "code": "source.rtk.days_missing",
+            "params": {"file": "2026-09.json"},
+        }])
+        self.assertFalse(result["files"][0]["accepted"])
+
+
+def _status_record(job="daily", **overrides):
+    record = {"schema": 1, "job": job,
+              "startedAt": "2026-09-01T10:00:00Z",
+              "finishedAt": "2026-09-01T10:01:00Z",
+              "exitCode": 0, "targets": []}
+    record.update(overrides)
+    return record
+
+
+class StatusEdgeTests(unittest.TestCase):
+    def test_calendar_impossible_timestamp_is_rejected(self):
+        with TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "status"
+            sub.mkdir()
+            record = _status_record(finishedAt="2026-02-30T10:00:00Z")
+            (sub / "daily.last.json").write_text(json.dumps(record), encoding="utf-8")
+            result = sources.load_status(Path(tmp))
+        self.assertIsNone(result["jobs"]["daily"]["last"])
+        self.assertEqual(result["errors"], [{
+            "file": "daily.last.json",
+            "code": "source.status.bad_file.timestamp",
+            "params": {"file": "daily.last.json", "field": "finishedAt"},
+        }])
+
+    def test_unreadable_status_file_is_reported(self):
+        with TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "status"
+            sub.mkdir()
+            (sub / "daily.ok.json").write_text(
+                json.dumps(_status_record()), encoding="utf-8")
+            with mock.patch.object(Path, "read_bytes",
+                                   side_effect=PermissionError("verweigert")):
+                result = sources.load_status(Path(tmp))
+        self.assertIsNone(result["jobs"]["daily"]["ok"])
+        self.assertEqual(result["errors"], [{
+            "file": "daily.ok.json", "code": sources.SOURCE_FILE_UNREADABLE,
+            "params": {"file": "daily.ok.json", "reason": "verweigert"},
+        }])
+
+
+class ClaudeCostTests(unittest.TestCase):
+    def _day(self, breakdowns, total_cost):
+        raw = new_day("2026-09-01", breakdowns)
+        raw["totalCost"] = total_cost
+        return loader.normalize_day(raw, "2026-09.json")
+
+    def test_breakdowns_that_do_not_add_up_give_no_claude_cost(self):
+        day = self._day([breakdown("claude-opus-5", 1, 2, 3, 4, 5.0)], 9.0)
+        self.assertIsNone(sources._claude_cost(day))
+
+    def test_inconsistent_breakdowns_skip_the_crosscheck_visibly(self):
+        with TemporaryDirectory() as tmp:
+            bd = [breakdown("claude-opus-5", 1, 2, 3, 4, 5.0)]
+            write_projects(Path(tmp), "2026-09",
+                           {"-a-b": [project_day("2026-09-01", "-a-b", bd)]})
+            extras = sources.load_extras(Path(tmp))
+        issues = sources.check_extras(extras, [self._day(bd, 9.0)])["issues"]
+        skipped = [i for i in issues if i["code"] == "check.crosscheck.skipped"]
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0]["level"], "info")
+
+    def test_day_without_any_breakdown_is_undecided(self):
+        day = self._day([], 0.0)
+        self.assertIsNone(sources._has_claude_breakdown(day))
+        self.assertIsNone(sources._claude_cost(day))
+
+
+class ProjectFileCostTests(unittest.TestCase):
+    def test_cost_mismatch_against_totals_is_reported_with_raw_values(self):
+        with TemporaryDirectory() as tmp:
+            bd = [breakdown("claude-opus-5", 1, 2, 3, 4, 5.0)]
+            write_projects(Path(tmp), "2026-09",
+                           {"-a-b": [project_day("2026-09-01", "-a-b", bd)]},
+                           totals={"inputTokens": 1, "outputTokens": 2,
+                                   "cacheCreationTokens": 3, "cacheReadTokens": 4,
+                                   "totalTokens": 10, "totalCost": 7.5})
+            issues = sources.check_extras(sources.load_extras(Path(tmp)), [])["issues"]
+        mismatch = [i for i in issues if i["code"] == "check.projects.cost_mismatch"]
+        self.assertEqual(len(mismatch), 1)
+        self.assertEqual(mismatch[0]["key"], "2026-09.json")
+        self.assertEqual(mismatch[0]["params"], {"summed": 5.0, "total": 7.5})
+
+
+class AnnotationTests(unittest.TestCase):
+    def test_annotations_of_all_functions_resolve(self):
+        # Annotations are evaluated lazily; a stale name would only fail when
+        # someone introspects the function, so resolve them all here once.
+        for name, func in inspect.getmembers(sources, inspect.isfunction):
+            if func.__module__ == sources.__name__:
+                with self.subTest(function=name):
+                    typing.get_type_hints(func)
 
 
 if __name__ == "__main__":

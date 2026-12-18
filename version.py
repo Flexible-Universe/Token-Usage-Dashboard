@@ -91,15 +91,22 @@ def _resolve_ref(git_dir: Path, common: Path, ref: str) -> str:
             if _HASH_RE.match(value):
                 return value
             raise ValueError(f"Ref {ref} enthaelt keinen gueltigen Hash")
-    packed = common / "packed-refs"
-    if packed.is_file():
-        for line in packed.read_text(encoding="utf-8").splitlines():
-            if not line or line[0] in "#^":
-                continue
-            value, _, name = line.partition(" ")
-            if name.strip() == ref and _HASH_RE.match(value):
-                return value
-    raise ValueError(f"Ref {ref} nicht aufloesbar")
+    value = _packed_ref(common / "packed-refs", ref)
+    if value is None:
+        raise ValueError(f"Ref {ref} nicht aufloesbar")
+    return value
+
+
+def _packed_ref(packed: Path, ref: str) -> str | None:
+    if not packed.is_file():
+        return None
+    for line in packed.read_text(encoding="utf-8").splitlines():
+        if not line or line[0] in "#^":
+            continue
+        value, _, name = line.partition(" ")
+        if name.strip() == ref and _HASH_RE.match(value):
+            return value
+    return None
 
 
 def read_commit(root: Path) -> str | None:

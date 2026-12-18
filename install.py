@@ -58,9 +58,20 @@ import exportlib  # noqa: E402
 
 IS_WINDOWS = os.name == "nt"
 IS_MACOS = sys.platform == "darwin"
-PLATFORM = "windows" if IS_WINDOWS else "macos" if IS_MACOS else "linux"
 
-EXPORT_SCRIPTS = ("ccusage-export.py", "rtk-export.py", "exportlib.py",
+
+def _platform_name() -> str:
+    if IS_WINDOWS:
+        return "windows"
+    return "macos" if IS_MACOS else "linux"
+
+
+PLATFORM = _platform_name()
+CCUSAGE_EXPORT = "ccusage-export.py"
+RTK_EXPORT = "rtk-export.py"
+NODE = "Node.js"
+
+EXPORT_SCRIPTS = (CCUSAGE_EXPORT, RTK_EXPORT, "exportlib.py",
                   "ccusage-check.py", "ccusage-merge.py", "rtk-merge.py",
                   "export-status.py")
 SUBDIRS = ("bin", "logs", "projects", "sessions", "blocks", "rtk", "status")
@@ -89,10 +100,10 @@ class Job:
 
 
 JOBS = (
-    Job("ccusage-daily", "daily", "ccusage-export.py", "daily", Schedule(4, 0)),
-    Job("rtk-daily", "rtk-daily", "rtk-export.py", None, Schedule(4, 15)),
-    Job("ccusage-weekly", "weekly", "ccusage-export.py", "weekly", Schedule(4, 30, weekday=0)),
-    Job("ccusage-monthly", "monthly", "ccusage-export.py", "monthly", Schedule(5, 0, day=1)),
+    Job("ccusage-daily", "daily", CCUSAGE_EXPORT, "daily", Schedule(4, 0)),
+    Job("rtk-daily", "rtk-daily", RTK_EXPORT, None, Schedule(4, 15)),
+    Job("ccusage-weekly", "weekly", CCUSAGE_EXPORT, "weekly", Schedule(4, 30, weekday=0)),
+    Job("ccusage-monthly", "monthly", CCUSAGE_EXPORT, "monthly", Schedule(5, 0, day=1)),
 )
 
 
@@ -111,9 +122,9 @@ class Context:
         if job.mode:
             args.append(job.mode)
         args += ["--data-dir", str(self.data_dir)]
-        if job.script == "ccusage-export.py" and self.ccusage:
+        if job.script == CCUSAGE_EXPORT and self.ccusage:
             args += ["--ccusage-bin", self.ccusage]
-        if job.script == "rtk-export.py" and self.rtk:
+        if job.script == RTK_EXPORT and self.rtk:
             args += ["--rtk-bin", self.rtk]
         return args
 
@@ -154,16 +165,16 @@ class InstallError(Exception):
 MINIMA = {
     "Python": ((3, 11, 0), "3.11"),
     "macOS": ((14, 0, 0), "14"),
-    "Node.js": ((22, 0, 0), "22"),
+    NODE: ((22, 0, 0), "22"),
     "ccusage": ((20, 0, 16), "20.0.16"),
     "rtk": ((0, 7, 1), "0.7.1"),
 }
-REQUIRED = {"Python": "ja", "macOS": "fuer ccusage", "Node.js": "fuer ccusage",
+REQUIRED = {"Python": "ja", "macOS": "fuer ccusage", NODE: "fuer ccusage",
             "ccusage": "fuer Live-Daten", "rtk": "nein"}
 INSTALL_HINTS = {
     "Python": "https://www.python.org/downloads/",
     "macOS": "Systemaktualisierung",
-    "Node.js": "https://nodejs.org",
+    NODE: "https://nodejs.org",
     "ccusage": "npm install -g ccusage@latest",
     "rtk": "rtk aktualisieren",
 }
@@ -219,6 +230,40 @@ def _row(component: str, found: str, result: str) -> VersionRow:
     return VersionRow(component, REQUIRED[component], MINIMA[component][1], found, result)
 
 
+def _not_needed(component: str) -> VersionRow:
+    return _row(component, "-", NOT_NEEDED)
+
+
+def _ccusage_rows(ccusage: str | None, env: dict[str, str], demo: bool,
+                  live: bool) -> list[VersionRow]:
+    if not live:
+        return [_not_needed(NODE),
+                _not_needed("ccusage") if demo else _row("ccusage", "-", MISSING)]
+    # Same lookup as the export job: the node beside ccusage first, then
+    # the PATH handed in (not this process's own).
+    ccusage_dir = os.path.dirname(ccusage)
+    job_env = dict(env)
+    job_env["PATH"] = ccusage_dir + os.pathsep + env.get("PATH", "")
+    node = (shutil.which("node", path=ccusage_dir)
+            or shutil.which("node", path=env.get("PATH", "")))
+    if node is None:
+        node_row = _row(NODE, "-", MISSING)
+    else:
+        node_row = _row(NODE, *_judge(NODE, read_version([node, "--version"], job_env)))
+    return [node_row,
+            _row("ccusage", *_judge("ccusage", read_version([ccusage, "--version"], job_env)))]
+
+
+def _rtk_row(rtk: str | None, env: dict[str, str], demo: bool) -> VersionRow:
+    if demo:
+        return _not_needed("rtk")
+    if rtk is None:
+        return _row("rtk", "-", MISSING)
+    if not probe_rtk(rtk):
+        return _row("rtk", "-", OTHER_PROGRAM)
+    return _row("rtk", *_judge("rtk", read_version([rtk, "--version"], env)))
+
+
 def evaluate(ccusage: str | None, rtk: str | None, env: dict[str, str], demo: bool,
              platform: str = PLATFORM, python: tuple | None = None,
              mac: str | None = None) -> list[VersionRow]:
@@ -226,43 +271,14 @@ def evaluate(ccusage: str | None, rtk: str | None, env: dict[str, str], demo: bo
     py_found, py_result = _judge("Python", ".".join(str(n) for n in python))
     rows = [_row("Python", py_found, py_result)]
 
-    def not_needed(component: str) -> VersionRow:
-        return _row(component, "-", NOT_NEEDED)
-
     live = bool(ccusage) and not demo
     if platform == "macos":
         if live:
             rows.append(_row("macOS", *_judge("macOS", mac or platform_module.mac_ver()[0])))
         else:
-            rows.append(not_needed("macOS"))
-
-    if not live:
-        rows.append(not_needed("Node.js"))
-        rows.append(not_needed("ccusage") if demo else _row("ccusage", "-", MISSING))
-    else:
-        # Same lookup as the export job: the node beside ccusage first, then
-        # the PATH handed in (not this process's own).
-        ccusage_dir = os.path.dirname(ccusage)
-        job_env = dict(env)
-        job_env["PATH"] = ccusage_dir + os.pathsep + env.get("PATH", "")
-        node = (shutil.which("node", path=ccusage_dir)
-                or shutil.which("node", path=env.get("PATH", "")))
-        if node is None:
-            rows.append(_row("Node.js", "-", MISSING))
-        else:
-            rows.append(_row("Node.js", *_judge("Node.js", read_version([node, "--version"],
-                                                                         job_env))))
-        rows.append(_row("ccusage", *_judge("ccusage", read_version([ccusage, "--version"],
-                                                                    job_env))))
-
-    if demo:
-        rows.append(not_needed("rtk"))
-    elif rtk is None:
-        rows.append(_row("rtk", "-", MISSING))
-    elif not probe_rtk(rtk):
-        rows.append(_row("rtk", "-", OTHER_PROGRAM))
-    else:
-        rows.append(_row("rtk", *_judge("rtk", read_version([rtk, "--version"], env))))
+            rows.append(_not_needed("macOS"))
+    rows += _ccusage_rows(ccusage, env, demo, live)
+    rows.append(_rtk_row(rtk, env, demo))
     return rows
 
 
@@ -272,7 +288,7 @@ def blocking(rows: list[VersionRow]) -> list[VersionRow]:
     # when ccusage was found, and then the job could not run.
     return [row for row in rows
             if row.result in (TOO_OLD, UNREADABLE)
-            or (row.result == MISSING and row.component == "Node.js")]
+            or (row.result == MISSING and row.component == NODE)]
 
 
 def _grid(header: list[str], body: list[list[str]]) -> list[str]:
@@ -818,7 +834,7 @@ def probe_rtk(path: str) -> bool:
         result = subprocess.run([path, "gain", "--format", "json"], capture_output=True,
                                 timeout=60)
         json.loads(result.stdout.decode("utf-8"))
-    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError, ValueError):
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return False
     return result.returncode == 0
 
@@ -1058,33 +1074,8 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
 
-def _main(argv: list[str]) -> int:
-    manifest = release_manifest()
-    release = manifest is not None
-    args = parse_args(argv, release)
-    out = Output()
-
-    if release and manifest.get("platform") != PLATFORM:
-        raise InstallError(f"Dieses Paket ist fuer {manifest.get('platform')}, hier laeuft "
-                           f"{PLATFORM}. Bitte das passende ZIP verwenden.", 2)
-
-    data_dir = expand(args.data_dir) if args.data_dir else exportlib.default_data_dir()
-    data_dir = data_dir.absolute()
-    app_dir = (expand(args.app_dir).absolute() if args.app_dir else default_app_dir()) \
-        if release else SOURCE_DIR
-    if args.remove_jobs:
-        return remove_jobs(args.scheduler, args.label_prefix, data_dir, args.dry_run, out)
-    scheduler_error = None
-    try:
-        scheduler_name = pick_scheduler(args.scheduler)
-    except InstallError as error:
-        # Raised only once jobs are really set up: demo mode, which the
-        # dialog below may still switch on, skips them. Without jobs the
-        # scheduler only serves the leftover check below.
-        scheduler_error = error
-        scheduler_name = "cron"
-    prefix = args.label_prefix or default_prefix(scheduler_name)
-
+def _print_plan(args: argparse.Namespace, app_dir: Path, data_dir: Path, scheduler_name: str,
+                scheduler_error: InstallError | None, prefix: str) -> None:
     print("Token-Usage-Dashboard einrichten")
     print(f"  System:            {PLATFORM}")
     print(f"  Quelle:            {SOURCE_DIR}")
@@ -1099,81 +1090,75 @@ def _main(argv: list[str]) -> int:
     if args.dry_run:
         print("  Trockenlauf:       es wird nichts geaendert")
 
-    # --- requirements
-    out.step("Voraussetzungen")
-    if IS_WINDOWS and "WindowsApps" in sys.executable:
-        out.note("Python aus dem Microsoft Store leitet Schreibzugriffe unter AppData in einen "
-                 "privaten Paketordner um; Anwendung und Daten landen dann nicht dort, wo sie "
-                 "angezeigt werden. Besser Python von python.org oder per winget installieren.")
-    live = 0
+
+def _find_ccusage(out: Output) -> str | None:
     ccusage = exportlib.find_binary("ccusage", "CCUSAGE_BIN", exportlib.ccusage_search_dirs())
     if ccusage:
         out.did(f"ccusage gefunden: {ccusage}")
-        live += 1
     else:
         out.note("ccusage wurde nicht gefunden. Installation: npm install -g ccusage "
                  "(braucht Node.js). Danach die Installation wiederholen. Das Dashboard "
                  "laeuft trotzdem und zeigt, was schon im Datenverzeichnis liegt.")
+    return ccusage
+
+
+def _find_rtk(out: Output) -> str | None:
+    """Path of a working rtk, or None if it is missing or another program."""
     rtk = exportlib.find_binary("rtk", "RTK_BIN", exportlib.rtk_search_dirs())
-    rtk_ok = False
-    if rtk:
-        if probe_rtk(rtk):
-            out.did(f"rtk gefunden: {rtk}")
-            rtk_ok = True
-            live += 1
-        else:
-            out.note(f"rtk gefunden ({rtk}), liefert aber kein JSON (gain --format json). "
-                     "Vermutlich ein anderes Programm gleichen Namens. rtk/ und der Job "
-                     "rtk-daily werden nicht eingerichtet.")
-            rtk = None
-    else:
+    if not rtk:
         out.note("rtk wurde nicht gefunden (RTK_BIN, feste Verzeichnisse, PATH). rtk/ und der "
                  "Job rtk-daily werden nicht eingerichtet. Nach der Installation von rtk die "
                  "Installation erneut aufrufen.")
+        return None
+    if not probe_rtk(rtk):
+        out.note(f"rtk gefunden ({rtk}), liefert aber kein JSON (gain --format json). "
+                 "Vermutlich ein anderes Programm gleichen Namens. rtk/ und der Job "
+                 "rtk-daily werden nicht eingerichtet.")
+        return None
+    out.did(f"rtk gefunden: {rtk}")
+    return rtk
 
-    demo = args.demo
-    if live == 0:
-        print("\n  Fuer Live-Daten muss mindestens eines der Programme ccusage oder RTK installiert sein.")
-        if demo:
-            out.did("Demo-Modus aktiviert (--demo).")
-        else:
-            while True:
-                print("  [a] Installation abbrechen  [d] Demo-Modus aktivieren: ", end="", flush=True)
-                answer = sys.stdin.readline()
-                if not answer:
-                    raise InstallError("Keine Auswahl moeglich. Installation abgebrochen; fuer "
-                                       "den Demo-Modus erneut mit --demo aufrufen.", 2)
-                answer = answer.strip().lower()
-                if answer == "a":
-                    raise InstallError("Installation auf Wunsch abgebrochen.", 2)
-                if answer == "d":
-                    demo = True
-                    out.did("Demo-Modus aktiviert.")
-                    break
-                print("  Bitte a oder d eingeben.")
 
-    # The table comes before any write, so a mismatch aborts a clean system
-    # (dry run included) and the reader sees every row before the abort.
-    rows = evaluate(ccusage, rtk, dict(os.environ), demo)
-    print()
-    print(render_table(rows))
-    if blocking(rows):
-        raise InstallError(render_failure(rows), 2)
+def _ask_for_demo(demo: bool, out: Output) -> bool:
+    print("\n  Fuer Live-Daten muss mindestens eines der Programme ccusage oder RTK installiert sein.")
+    if demo:
+        out.did("Demo-Modus aktiviert (--demo).")
+        return True
+    while True:
+        print("  [a] Installation abbrechen  [d] Demo-Modus aktivieren: ", end="", flush=True)
+        answer = sys.stdin.readline()
+        if not answer:
+            raise InstallError("Keine Auswahl moeglich. Installation abgebrochen; fuer "
+                               "den Demo-Modus erneut mit --demo aufrufen.", 2)
+        answer = answer.strip().lower()
+        if answer == "a":
+            raise InstallError("Installation auf Wunsch abgebrochen.", 2)
+        if answer == "d":
+            out.did("Demo-Modus aktiviert.")
+            return True
+        print("  Bitte a oder d eingeben.")
 
-    jobs_wanted = args.jobs
-    if demo and jobs_wanted:
+
+def _jobs_wanted(args: argparse.Namespace, demo: bool, scheduler_name: str,
+                 scheduler_error: InstallError | None, out: Output) -> bool:
+    if not args.jobs:
+        return False
+    if demo:
         out.note("Exportjobs werden im Demo-Modus uebersprungen, weil Demo-Daten keine "
                  "Live-Exporte brauchen.")
-        jobs_wanted = False
-    if jobs_wanted and scheduler_error:
+        return False
+    if scheduler_error:
         raise scheduler_error
-    if jobs_wanted and scheduler_name == "launchd" and not IS_MACOS:
+    if scheduler_name == "launchd" and not IS_MACOS:
         raise InstallError(f"launchd gibt es nur auf macOS; hier laeuft {PLATFORM}.", 2)
-    if jobs_wanted and scheduler_name == "schtasks" and not IS_WINDOWS:
+    if scheduler_name == "schtasks" and not IS_WINDOWS:
         raise InstallError(f"Die Aufgabenplanung gibt es nur unter Windows; hier laeuft {PLATFORM}.", 2)
-    if jobs_wanted and scheduler_name in ("systemd", "cron") and IS_WINDOWS:
+    if scheduler_name in ("systemd", "cron") and IS_WINDOWS:
         raise InstallError(f"{scheduler_name} gibt es unter Windows nicht.", 2)
+    return True
 
+
+def _check_locations(app_dir: Path, data_dir: Path, demo: bool, out: Output) -> None:
     if demo:
         for pattern in DATA_GLOBS:
             if any(path.is_file() for path in data_dir.glob(pattern)):
@@ -1187,20 +1172,22 @@ def _main(argv: list[str]) -> int:
             out.note(f"{path} liegt in einem synchronisierten oder geschuetzten Ordner. Der "
                      "naechtliche Export kann dort mit einem Rechtefehler abbrechen.")
 
-    # --- application (release only)
-    if release:
-        out.step(f"Anwendung nach {app_dir}")
-        if app_dir.resolve() == SOURCE_DIR:
-            out.did("Paket liegt bereits am Zielort, nichts zu kopieren.")
-        else:
-            for name in manifest["files"]:
-                # The application is replaced as a whole; only config.toml,
-                # which the package never contains, is the user's.
-                copy_file(SOURCE_DIR / name, app_dir / name, force=True,
-                          dry_run=args.dry_run, out=out, label=name,
-                          executable=name.endswith((".py", ".sh")))
 
-    # --- data directory
+def _install_application(manifest: dict, app_dir: Path, dry_run: bool, out: Output) -> None:
+    out.step(f"Anwendung nach {app_dir}")
+    if app_dir.resolve() == SOURCE_DIR:
+        out.did("Paket liegt bereits am Zielort, nichts zu kopieren.")
+        return
+    for name in manifest["files"]:
+        # The application is replaced as a whole; only config.toml,
+        # which the package never contains, is the user's.
+        copy_file(SOURCE_DIR / name, app_dir / name, force=True,
+                  dry_run=dry_run, out=out, label=name,
+                  executable=name.endswith((".py", ".sh")))
+
+
+def _create_data_dirs(data_dir: Path, demo: bool, rtk_ok: bool, dry_run: bool,
+                      out: Output) -> None:
     out.step("Datenverzeichnis")
     for sub in ("", *SUBDIRS):
         # In demo mode status/ is missing on purpose: only a missing directory
@@ -1215,43 +1202,44 @@ def _main(argv: list[str]) -> int:
         target = data_dir / sub if sub else data_dir
         if target.is_dir():
             out.did(f"vorhanden: {sub or '.'}")
-        elif args.dry_run:
+        elif dry_run:
             out.would(f"anlegen: {target}")
         else:
             target.mkdir(parents=True, exist_ok=True)
             out.did(f"angelegt: {target}")
 
-    # --- leftovers of an install without rtk; nothing is deleted
-    scheduler = SCHEDULERS[scheduler_name](Context(
-        data_dir, job_python(), ccusage, rtk, prefix, args.dry_run, out))
-    if not rtk_ok and not demo:
-        rtk_empty = (data_dir / "rtk").is_dir() and not any((data_dir / "rtk").glob("????-??.json"))
-        rtk_job = _safe_exists(scheduler, _job("rtk-daily"))
-        if rtk_empty or rtk_job:
-            out.note(f"Fruehere Installation ohne rtk: Bitte von Hand aufraeumen, sonst meldet "
-                     f"das Dashboard dauerhaft einen rtk-Exportfehler. Das leere Verzeichnis "
-                     f"{data_dir / 'rtk'} und die Dateien status/rtk.*.json entfernen und den Job "
-                     f"rtk-daily ({scheduler.ident(_job('rtk-daily'))}) loeschen. Es wird nichts "
-                     f"automatisch geloescht.")
 
-    if demo:
-        out.step("Demo-Daten")
-        if args.dry_run:
-            out.would(f"Demo-Daten erzeugen: {data_dir}")
-        else:
-            result = subprocess.run([sys.executable, str(SOURCE_DIR / "tools" / "make-sample-data.py"),
-                                     "--out", str(data_dir)], capture_output=True, text=True)
-            if result.returncode != 0:
-                raise InstallError(f"Demo-Daten nicht erzeugt: {result.stderr.strip()}")
-            out.did(f"Demo-Daten erzeugt: {data_dir}")
+def _note_rtk_leftovers(scheduler: Scheduler, data_dir: Path, out: Output) -> None:
+    """Leftovers of an install without rtk; nothing is deleted."""
+    rtk_empty = (data_dir / "rtk").is_dir() and not any((data_dir / "rtk").glob("????-??.json"))
+    rtk_job = _safe_exists(scheduler, _job("rtk-daily"))
+    if rtk_empty or rtk_job:
+        out.note(f"Fruehere Installation ohne rtk: Bitte von Hand aufraeumen, sonst meldet "
+                 f"das Dashboard dauerhaft einen rtk-Exportfehler. Das leere Verzeichnis "
+                 f"{data_dir / 'rtk'} und die Dateien status/rtk.*.json entfernen und den Job "
+                 f"rtk-daily ({scheduler.ident(_job('rtk-daily'))}) loeschen. Es wird nichts "
+                 f"automatisch geloescht.")
 
-    # --- export scripts
+
+def _write_demo_data(data_dir: Path, dry_run: bool, out: Output) -> None:
+    out.step("Demo-Daten")
+    if dry_run:
+        out.would(f"Demo-Daten erzeugen: {data_dir}")
+        return
+    result = subprocess.run([sys.executable, str(SOURCE_DIR / "tools" / "make-sample-data.py"),
+                             "--out", str(data_dir)], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise InstallError(f"Demo-Daten nicht erzeugt: {result.stderr.strip()}")
+    out.did(f"Demo-Daten erzeugt: {data_dir}")
+
+
+def _copy_export_scripts(data_dir: Path, force: bool, dry_run: bool, out: Output) -> None:
     out.step(f"Exportskripte nach {data_dir / 'bin'}")
     for name in EXPORT_SCRIPTS:
         # A release brings a consistent new set; mixing old and new copies
         # would be worse than replacing local edits, which --force does too.
         copy_file(SOURCE_DIR / "export" / name, data_dir / "bin" / name,
-                  force=args.force or release, dry_run=args.dry_run, out=out, label=name,
+                  force=force, dry_run=dry_run, out=out, label=name,
                   executable=name.endswith("-export.py"))
 
     stale = [name for name in ("ccusage-export.sh", "rtk-export.sh")
@@ -1260,43 +1248,39 @@ def _main(argv: list[str]) -> int:
         out.note(f"Veraltete Exportskripte unter {data_dir / 'bin'}: {', '.join(stale)}. Die Jobs "
                  "rufen jetzt die Python-Fassungen auf; die alten Dateien koennen geloescht werden.")
 
-    out.step("config.toml")
-    write_config(app_dir, data_dir, args.dry_run, out)
 
+def _set_up_jobs(scheduler: Scheduler, jobs_wanted: bool, rtk_ok: bool, release: bool,
+                 out: Output) -> None:
     out.step(scheduler.title)
-    if jobs_wanted:
-        for job in JOBS:
-            if job.name == "rtk-daily" and not rtk_ok:
-                out.note("Job rtk-daily wird nicht eingerichtet, weil kein funktionierendes rtk "
-                         "gefunden wurde.")
-                continue
-            scheduler.install(job)
-        scheduler.finish()
-        for text in scheduler.notes():
-            out.note(text)
-    else:
+    if not jobs_wanted:
         out.did("uebersprungen." + ("" if release else " Mit --with-jobs einrichten."))
+        return
+    for job in JOBS:
+        if job.name == "rtk-daily" and not rtk_ok:
+            out.note("Job rtk-daily wird nicht eingerichtet, weil kein funktionierendes rtk "
+                     "gefunden wurde.")
+            continue
+        scheduler.install(job)
+    scheduler.finish()
+    for text in scheduler.notes():
+        out.note(text)
 
-    if not (demo or args.dry_run or args.no_first_export) and (ccusage or rtk_ok):
-        first_export(data_dir, ccusage, rtk if rtk_ok else None, out)
 
-    launcher = None
-    if release:
-        out.step("Startskript")
-        launcher = write_launcher(app_dir, args.dry_run, out)
+def _write_start_menu_link(launcher: Path | None, app_dir: Path, dry_run: bool,
+                           out: Output) -> None:
+    out.step("Startmenue")
+    if launcher:
+        target, arguments = str(launcher), ""
+    else:
+        # A clone gets no start script, so as not to leave an untracked
+        # file in the repository; the link calls the interpreter itself.
+        python = console_python()
+        target, arguments = python[0], subprocess.list2cmdline([*python[1:], "app.py"])
+    write_shortcut(start_menu_dir() / f"{PRODUCT}.lnk", target, arguments, app_dir,
+                   dry_run, out)
 
-    if IS_WINDOWS and not args.no_shortcut:
-        out.step("Startmenue")
-        if launcher:
-            target, arguments = str(launcher), ""
-        else:
-            # A clone gets no start script, so as not to leave an untracked
-            # file in the repository; the link calls the interpreter itself.
-            python = console_python()
-            target, arguments = python[0], subprocess.list2cmdline([*python[1:], "app.py"])
-        write_shortcut(start_menu_dir() / f"{PRODUCT}.lnk", target, arguments, app_dir,
-                       args.dry_run, out)
 
+def _print_result(out: Output, dry_run: bool, launcher: Path | None, app_dir: Path) -> None:
     out.step("Ergebnis")
     if out.notes:
         print(f"  {len(out.notes)} Hinweis(e):")
@@ -1305,7 +1289,7 @@ def _main(argv: list[str]) -> int:
     else:
         out.did("keine Hinweise.")
 
-    if args.dry_run:
+    if dry_run:
         print("\nTrockenlauf beendet, es wurde nichts geaendert.")
     elif launcher:
         print(f"\nFertig. Starten mit:\n  {launcher}")
@@ -1313,7 +1297,103 @@ def _main(argv: list[str]) -> int:
         print(f'\nFertig. Starten mit:\n  cd /d "{app_dir}" && py -3 app.py')
     else:
         print(f"\nFertig. Starten mit:\n  cd {shlex.quote(str(app_dir))} && python3 app.py")
+
+
+def _main(argv: list[str]) -> int:
+    manifest = release_manifest()
+    release = manifest is not None
+    args = parse_args(argv, release)
+    out = Output()
+
+    if release and manifest.get("platform") != PLATFORM:
+        raise InstallError(f"Dieses Paket ist fuer {manifest.get('platform')}, hier laeuft "
+                           f"{PLATFORM}. Bitte das passende ZIP verwenden.", 2)
+
+    data_dir = expand(args.data_dir) if args.data_dir else exportlib.default_data_dir()
+    data_dir = data_dir.absolute()
+    app_dir = _resolve_app_dir(args, release)
+    if args.remove_jobs:
+        return remove_jobs(args.scheduler, args.label_prefix, data_dir, args.dry_run, out)
+    scheduler_name, scheduler_error = _resolve_scheduler(args.scheduler)
+    prefix = args.label_prefix or default_prefix(scheduler_name)
+    _print_plan(args, app_dir, data_dir, scheduler_name, scheduler_error, prefix)
+
+    ccusage, rtk, demo = _check_requirements(args.demo, out)
+    rtk_ok = rtk is not None
+
+    # The table comes before any write, so a mismatch aborts a clean system
+    # (dry run included) and the reader sees every row before the abort.
+    rows = evaluate(ccusage, rtk, dict(os.environ), demo)
+    print()
+    print(render_table(rows))
+    if blocking(rows):
+        raise InstallError(render_failure(rows), 2)
+
+    jobs_wanted = _jobs_wanted(args, demo, scheduler_name, scheduler_error, out)
+    _check_locations(app_dir, data_dir, demo, out)
+
+    if release:
+        _install_application(manifest, app_dir, args.dry_run, out)
+    _create_data_dirs(data_dir, demo, rtk_ok, args.dry_run, out)
+
+    scheduler = SCHEDULERS[scheduler_name](Context(
+        data_dir, job_python(), ccusage, rtk, prefix, args.dry_run, out))
+    if not rtk_ok and not demo:
+        _note_rtk_leftovers(scheduler, data_dir, out)
+    if demo:
+        _write_demo_data(data_dir, args.dry_run, out)
+    _copy_export_scripts(data_dir, args.force or release, args.dry_run, out)
+
+    out.step("config.toml")
+    write_config(app_dir, data_dir, args.dry_run, out)
+    _set_up_jobs(scheduler, jobs_wanted, rtk_ok, release, out)
+
+    if not (demo or args.dry_run or args.no_first_export) and (ccusage or rtk_ok):
+        first_export(data_dir, ccusage, rtk, out)
+
+    _finish(args, release, app_dir, out)
     return 0
+
+
+def _resolve_app_dir(args, release: bool) -> Path:
+    if not release:
+        return SOURCE_DIR
+    if args.app_dir:
+        return expand(args.app_dir).absolute()
+    return default_app_dir()
+
+
+def _resolve_scheduler(requested) -> tuple[str, InstallError | None]:
+    try:
+        return pick_scheduler(requested), None
+    except InstallError as error:
+        # Raised only once jobs are really set up: demo mode, which the
+        # dialog below may still switch on, skips them. Without jobs the
+        # scheduler only serves the leftover check below.
+        return "cron", error
+
+
+def _check_requirements(demo: bool, out: Output) -> tuple[str | None, str | None, bool]:
+    out.step("Voraussetzungen")
+    if IS_WINDOWS and "WindowsApps" in sys.executable:
+        out.note("Python aus dem Microsoft Store leitet Schreibzugriffe unter AppData in einen "
+                 "privaten Paketordner um; Anwendung und Daten landen dann nicht dort, wo sie "
+                 "angezeigt werden. Besser Python von python.org oder per winget installieren.")
+    ccusage = _find_ccusage(out)
+    rtk = _find_rtk(out)
+    if not ccusage and rtk is None:
+        demo = _ask_for_demo(demo, out)
+    return ccusage, rtk, demo
+
+
+def _finish(args, release: bool, app_dir: Path, out: Output) -> None:
+    launcher = None
+    if release:
+        out.step("Startskript")
+        launcher = write_launcher(app_dir, args.dry_run, out)
+    if IS_WINDOWS and not args.no_shortcut:
+        _write_start_menu_link(launcher, app_dir, args.dry_run, out)
+    _print_result(out, args.dry_run, launcher, app_dir)
 
 
 def first_export(data_dir: Path, ccusage: str | None, rtk: str | None, out: Output) -> None:
@@ -1326,9 +1406,9 @@ def first_export(data_dir: Path, ccusage: str | None, rtk: str | None, out: Outp
     runs = []
     if ccusage:
         for mode in ("daily", "weekly"):
-            runs.append((f"ccusage {mode}", ["ccusage-export.py", mode, "--ccusage-bin", ccusage]))
+            runs.append((f"ccusage {mode}", [CCUSAGE_EXPORT, mode, "--ccusage-bin", ccusage]))
     if rtk:
-        runs.append(("rtk", ["rtk-export.py", "--rtk-bin", rtk]))
+        runs.append(("rtk", [RTK_EXPORT, "--rtk-bin", rtk]))
     for label, (script, *rest) in runs:
         cmd = [sys.executable, str(data_dir / "bin" / script), *rest, "--data-dir", str(data_dir)]
         try:

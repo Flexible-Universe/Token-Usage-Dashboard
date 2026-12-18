@@ -46,6 +46,14 @@ class ChangelogTests(unittest.TestCase):
         text = "## [Unreleased]\n\n### Added\n\n- x\n\n## [1.0.0] - 2026-01-01\n"
         self.assertTrue(version.changelog_versions(text)[0][2])
 
+    def test_foreign_heading_ends_previous_section(self):
+        text = ("## [Unreleased]\n\n## Notes\n\n- not a release entry\n\n"
+                "## [1.0.0] - 2026-01-01\n\n- x\n")
+        self.assertEqual(version.changelog_versions(text),
+                         [("Unreleased", None, False),
+                          ("1.0.0", "2026-01-01", True)])
+        self.assertEqual(version.release_version(text), "1.0.0")
+
     def test_latest_release_skips_unreleased(self):
         self.assertEqual(version.latest_release(CHANGELOG), "1.2.0")
 
@@ -115,6 +123,28 @@ class ReadCommitTests(unittest.TestCase):
 
     def test_unresolvable_head_raises(self):
         write(self.root / ".git" / "HEAD", "ref: refs/heads/missing\n")
+        with self.assertRaises(ValueError):
+            version.read_commit(self.root)
+
+    def test_packed_refs_without_the_ref_raises(self):
+        write(self.root / ".git" / "HEAD", "ref: refs/heads/missing\n")
+        write(self.root / ".git" / "packed-refs", f"{HASH} refs/heads/main\n")
+        with self.assertRaisesRegex(ValueError, "refs/heads/missing"):
+            version.read_commit(self.root)
+
+    def test_ref_file_with_invalid_hash_raises(self):
+        write(self.root / ".git" / "HEAD", "ref: refs/heads/main\n")
+        write(self.root / ".git" / "refs" / "heads" / "main", "kein-hash\n")
+        with self.assertRaises(ValueError):
+            version.read_commit(self.root)
+
+    def test_git_file_without_gitdir_raises(self):
+        write(self.root / ".git", "irgendwas\n")
+        with self.assertRaises(ValueError):
+            version.read_commit(self.root)
+
+    def test_git_directory_without_head_raises(self):
+        (self.root / ".git").mkdir()
         with self.assertRaises(ValueError):
             version.read_commit(self.root)
 

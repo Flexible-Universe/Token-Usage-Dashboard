@@ -39,13 +39,8 @@ class LeerError(ValueError):
     """The export is valid JSON but holds no records."""
 
 
-def bilanz(pfad):
-    """Liefert (Anzahl Datensaetze, Kostensumme) fuer jedes ccusage-Schema."""
-    with open(pfad, encoding="utf-8") as fh:
-        daten = json.load(fh)
-    if not isinstance(daten, dict):
-        raise ValueError("Wurzelelement ist kein Objekt")
-
+def _datensaetze(daten):
+    """All records of a ccusage export, whatever report schema it uses."""
     zeilen = []
     for schluessel in ("daily", "weekly", "monthly", "session", "sessions", "blocks"):
         wert = daten.get(schluessel)
@@ -56,22 +51,33 @@ def bilanz(pfad):
         for eintraege in projekte.values():
             if isinstance(eintraege, list):
                 zeilen.extend(eintraege)
+    return zeilen
 
-    if not zeilen:
-        raise LeerError("keine Datensaetze enthalten")
 
+def _kostensumme(zeilen):
     kosten = 0.0
     for z in zeilen:
-        if not isinstance(z, dict):
-            continue
-        if z.get("isGap"):
+        if not isinstance(z, dict) or z.get("isGap"):
             continue
         wert = z.get("totalCost", z.get("costUSD", 0)) or 0
         try:
             kosten += float(wert)
         except (TypeError, ValueError):
             pass
-    return len(zeilen), kosten
+    return kosten
+
+
+def bilanz(pfad):
+    """Liefert (Anzahl Datensaetze, Kostensumme) fuer jedes ccusage-Schema."""
+    with open(pfad, encoding="utf-8") as fh:
+        daten = json.load(fh)
+    if not isinstance(daten, dict):
+        raise ValueError("Wurzelelement ist kein Objekt")
+
+    zeilen = _datensaetze(daten)
+    if not zeilen:
+        raise LeerError("keine Datensaetze enthalten")
+    return len(zeilen), _kostensumme(zeilen)
 
 
 def main():
@@ -84,7 +90,7 @@ def main():
     except LeerError as fehler:
         print(f"Export leer: {fehler}", file=sys.stderr)
         sys.exit(LEER)
-    except (ValueError, json.JSONDecodeError, OSError) as fehler:
+    except (ValueError, OSError) as fehler:
         sys.exit(f"Export unbrauchbar: {fehler}")
 
     if not os.path.exists(alt_pfad):
@@ -93,7 +99,7 @@ def main():
 
     try:
         a_zeilen, a_kosten = bilanz(alt_pfad)
-    except (ValueError, json.JSONDecodeError, OSError):
+    except (ValueError, OSError):
         print(f"ersetzt unlesbare Datei, {n_zeilen} Datensaetze, {n_kosten:.2f} USD")
         return
 

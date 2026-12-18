@@ -139,7 +139,7 @@ def monthly_totals(days: list[dict]) -> list[dict]:
                 "days": 0,
                 "totalTokens": 0,
                 "totalCost": 0.0,
-                **{field: 0 for field in TOKEN_FIELDS},
+                **dict.fromkeys(TOKEN_FIELDS, 0),
             },
         )
         bucket["days"] += 1
@@ -273,7 +273,7 @@ def model_totals(days: list[dict]) -> list[dict]:
                     "days": 0,
                     "firstDay": day["date"],
                     "lastDay": day["date"],
-                    **{field: 0 for field in TOKEN_FIELDS},
+                    **dict.fromkeys(TOKEN_FIELDS, 0),
                 },
             )
             bucket["cost"] += breakdown["cost"]

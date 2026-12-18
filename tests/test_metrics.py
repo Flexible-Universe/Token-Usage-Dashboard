@@ -350,7 +350,7 @@ class ReferenceValueTests(unittest.TestCase):
         actual = self.metrics["models"]
         self.assertEqual([m["model"] for m in actual], [e[0] for e in expected])
         for entry, (model, cost, share) in zip(actual, expected):
-            self.assertEqual(round(entry["cost"]), cost, model)
+            self.assertAlmostEqual(entry["cost"], cost, delta=0.5, msg=model)
             self.assertAlmostEqual(entry["costShare"], share, places=1, msg=model)
 
     def test_most_expensive_day(self):

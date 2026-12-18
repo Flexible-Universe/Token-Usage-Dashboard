@@ -51,6 +51,23 @@ def _calendar_axis(dates) -> list[str]:
     return metrics._calendar_labels(known[0], known[-1])
 
 
+def _coverage_note(first: str | None, last: str | None, date_from: str | None,
+                   date_to: str | None) -> tuple[str, dict]:
+    """Message key and parameters; an empty key means the range is complete."""
+    if first is None:
+        return "range.no_data", {}
+    no_overlap = (bool(date_from) and date_from > last) or (
+        bool(date_to) and date_to < first
+    )
+    if no_overlap:
+        return "range.empty", {"first": first, "last": last}
+    missing_front = bool(date_from) and first > date_from
+    missing_back = bool(date_to) and last < date_to
+    if missing_front or missing_back:
+        return "range.partial", {"first": first, "last": last}
+    return "", {}
+
+
 def coverage(dates: list[str], date_from: str | None,
              date_to: str | None) -> dict:
     """Compare the requested range with the range actually present.
@@ -60,27 +77,8 @@ def coverage(dates: list[str], date_from: str | None,
     """
     first = min(dates) if dates else None
     last = max(dates) if dates else None
-    complete = True
-    note_code = ""
-    note_params: dict = {}
-    if first is None:
-        complete = False
-        note_code = "range.no_data"
-    else:
-        no_overlap = (bool(date_from) and date_from > last) or (
-            bool(date_to) and date_to < first
-        )
-        if no_overlap:
-            complete = False
-            note_code = "range.empty"
-            note_params = {"first": first, "last": last}
-        else:
-            missing_front = bool(date_from) and first > date_from
-            missing_back = bool(date_to) and last < date_to
-            if missing_front or missing_back:
-                complete = False
-                note_code = "range.partial"
-                note_params = {"first": first, "last": last}
+    note_code, note_params = _coverage_note(first, last, date_from, date_to)
+    complete = not note_code
     return {"from": first, "to": last, "requestedFrom": date_from,
             "requestedTo": date_to, "complete": complete,
             "noteCode": note_code, "noteParams": note_params}
@@ -128,13 +126,7 @@ def _cost_per_million(cost: float, tokens: float) -> float | None:
     return cost / tokens * 1_000_000
 
 
-def project_insights(rows: list[dict], date_from: str | None = None,
-                     date_to: str | None = None,
-                     models: list[str] | None = None) -> dict:
-    """KPIs, gestapelte Tagesreihe und Tabelle je Repository."""
-    cov = coverage([r["date"] for r in rows], date_from, date_to)
-    selected = filter_rows(rows, date_from, date_to, models)
-
+def _group_by_repo(selected: list[dict]) -> dict[str, dict]:
     per_repo: dict[str, dict] = {}
     for row in selected:
         entry = per_repo.setdefault(row["repo"], {
@@ -151,47 +143,57 @@ def project_insights(rows: list[dict], date_from: str | None = None,
             target["cost"] += row["totalCost"]
             target["tokens"] += row["totalTokens"]
             target["dates"].add(row["date"])
+    return per_repo
 
-    total_cost = sum(e["cost"] for e in per_repo.values())
 
-    def finish(entry: dict) -> dict:
-        return {
-            "project": entry["project"],
-            "projectLabel": entry["projectLabel"],
-            "cost": entry["cost"],
-            "share": entry["cost"] / total_cost if total_cost else 0.0,
-            "tokens": entry["tokens"],
-            "days": len(entry["dates"]),
-            "costPerMillion": _cost_per_million(entry["cost"], entry["tokens"]),
-        }
+def _finish_entry(entry: dict, total_cost: float) -> dict:
+    return {
+        "project": entry["project"],
+        "projectLabel": entry["projectLabel"],
+        "cost": entry["cost"],
+        "share": entry["cost"] / total_cost if total_cost else 0.0,
+        "tokens": entry["tokens"],
+        "days": len(entry["dates"]),
+        "costPerMillion": _cost_per_million(entry["cost"], entry["tokens"]),
+    }
 
+
+def _worktree_children(entry: dict, worktrees: list[dict],
+                       total_cost: float) -> list[dict]:
+    children = [dict(_finish_entry(c, total_cost), worktreeLabel=c["worktreeLabel"],
+                     isMain=True)
+                for c in entry["children"].values() if c["isMain"]]
+    children += [dict(_finish_entry(c, total_cost), worktreeLabel=c["worktreeLabel"],
+                      isMain=False)
+                 for c in worktrees[:TOP_WORKTREES]]
+    hidden = worktrees[TOP_WORKTREES:]
+    if hidden:
+        hidden_cost = sum(c["cost"] for c in hidden)
+        children.append({
+            "isRest": True, "count": len(hidden),
+            "cost": hidden_cost,
+            "tokens": sum(c["tokens"] for c in hidden),
+            "share": hidden_cost / total_cost if total_cost else 0.0,
+            "days": None, "costPerMillion": None,
+        })
+    return children
+
+
+def _repo_table(per_repo: dict[str, dict], total_cost: float) -> list[dict]:
     table = []
     for entry in sorted(per_repo.values(), key=lambda e: -e["cost"]):
-        line = finish(entry)
+        line = _finish_entry(entry, total_cost)
         worktrees = sorted(
             (c for c in entry["children"].values() if not c["isMain"]),
             key=lambda c: (-c["cost"], c["project"]))
         if worktrees:
-            children = [dict(finish(c), worktreeLabel=c["worktreeLabel"],
-                             isMain=True)
-                        for c in entry["children"].values() if c["isMain"]]
-            children += [dict(finish(c), worktreeLabel=c["worktreeLabel"],
-                              isMain=False)
-                         for c in worktrees[:TOP_WORKTREES]]
-            hidden = worktrees[TOP_WORKTREES:]
-            if hidden:
-                hidden_cost = sum(c["cost"] for c in hidden)
-                children.append({
-                    "isRest": True, "count": len(hidden),
-                    "cost": hidden_cost,
-                    "tokens": sum(c["tokens"] for c in hidden),
-                    "share": hidden_cost / total_cost if total_cost else 0.0,
-                    "days": None, "costPerMillion": None,
-                })
-            line["children"] = children
+            line["children"] = _worktree_children(entry, worktrees, total_cost)
         table.append(line)
+    return table
 
-    labels = _calendar_axis(r["date"] for r in selected)
+
+def _stacked_datasets(selected: list[dict], table: list[dict],
+                      labels: list[str]) -> list[dict]:
     top = [t["projectLabel"] for t in table[:TOP_PROJECTS]]
     rest = [t["projectLabel"] for t in table[TOP_PROJECTS:]]
     buckets = {name: {"cost": {}, "tokens": {}} for name in top}
@@ -212,6 +214,21 @@ def project_insights(rows: list[dict], date_from: str | None = None,
             "cost": [bucket["cost"].get(d) for d in labels],
             "tokens": [bucket["tokens"].get(d) for d in labels],
         })
+    return datasets
+
+
+def project_insights(rows: list[dict], date_from: str | None = None,
+                     date_to: str | None = None,
+                     models: list[str] | None = None) -> dict:
+    """KPIs, gestapelte Tagesreihe und Tabelle je Repository."""
+    cov = coverage([r["date"] for r in rows], date_from, date_to)
+    selected = filter_rows(rows, date_from, date_to, models)
+
+    per_repo = _group_by_repo(selected)
+    total_cost = sum(e["cost"] for e in per_repo.values())
+    table = _repo_table(per_repo, total_cost)
+    labels = _calendar_axis(r["date"] for r in selected)
+    datasets = _stacked_datasets(selected, table, labels)
 
     top_entry = table[0] if table else None
     kpis = {
@@ -403,6 +420,44 @@ def block_insights(rows: list[dict], date_from: str | None = None,
             "coverage": cov, "modelFilterSupported": False}
 
 
+def _rtk_daily(selected: list[dict], labels: list[str]) -> tuple[list, list]:
+    """Saved tokens and savings rate per calendar day, None on gaps."""
+    by_date = {r["date"]: r for r in selected}
+    daily_saved = []
+    daily_rate = []
+    for day in labels:
+        entry = by_date.get(day)
+        if entry is None:
+            daily_saved.append(None)
+            daily_rate.append(None)
+        else:
+            daily_saved.append(entry["saved_tokens"])
+            daily_rate.append(
+                entry["saved_tokens"] / entry["input_tokens"]
+                if entry["input_tokens"] else None
+            )
+    return daily_saved, daily_rate
+
+
+def _rtk_months(selected: list[dict]) -> list[dict]:
+    by_month: dict[str, dict] = {}
+    for row in selected:
+        bucket = by_month.setdefault(row["month"], {
+            "month": row["month"], "commands": 0, "inputTokens": 0,
+            "savedTokens": 0,
+        })
+        bucket["commands"] += row["commands"]
+        bucket["inputTokens"] += row["input_tokens"]
+        bucket["savedTokens"] += row["saved_tokens"]
+    months = [by_month[key] for key in sorted(by_month)]
+    for bucket in months:
+        bucket["savingsRate"] = (
+            bucket["savedTokens"] / bucket["inputTokens"]
+            if bucket["inputTokens"] else None
+        )
+    return months
+
+
 def rtk_insights(rows: list[dict], date_from: str | None = None,
                  date_to: str | None = None) -> dict:
     """KPIs, Tagesreihe und Monatssummen der rtk-Ersparnis.
@@ -436,36 +491,8 @@ def rtk_insights(rows: list[dict], date_from: str | None = None,
     }
 
     labels = _calendar_axis(r["date"] for r in selected)
-    by_date = {r["date"]: r for r in selected}
-    daily_saved = []
-    daily_rate = []
-    for day in labels:
-        entry = by_date.get(day)
-        if entry is None:
-            daily_saved.append(None)
-            daily_rate.append(None)
-        else:
-            daily_saved.append(entry["saved_tokens"])
-            daily_rate.append(
-                entry["saved_tokens"] / entry["input_tokens"]
-                if entry["input_tokens"] else None
-            )
-
-    by_month: dict[str, dict] = {}
-    for row in selected:
-        bucket = by_month.setdefault(row["month"], {
-            "month": row["month"], "commands": 0, "inputTokens": 0,
-            "savedTokens": 0,
-        })
-        bucket["commands"] += row["commands"]
-        bucket["inputTokens"] += row["input_tokens"]
-        bucket["savedTokens"] += row["saved_tokens"]
-    months = [by_month[key] for key in sorted(by_month)]
-    for bucket in months:
-        bucket["savingsRate"] = (
-            bucket["savedTokens"] / bucket["inputTokens"]
-            if bucket["inputTokens"] else None
-        )
+    daily_saved, daily_rate = _rtk_daily(selected, labels)
+    months = _rtk_months(selected)
 
     return {
         "kpis": kpis,
