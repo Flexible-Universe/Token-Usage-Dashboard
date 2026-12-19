@@ -47,7 +47,9 @@ MESSAGE_CODES = frozenset({
     "source.projects.bad_date",
     "source.week.field_missing",
     "source.sessions.bad_entry",
+    "source.sessions.entry_not_an_object",
     "source.blocks.bad_entry",
+    "source.blocks.entry_not_an_object",
     "source.rtk.days_missing",
     "source.rtk.bad_date",
     "check.projects.cost_mismatch",
@@ -335,6 +337,11 @@ def load_sessions(directory: Path) -> dict:
         summed_cost = 0.0
         for index, raw in enumerate(entries):
             if not isinstance(raw, dict):
+                errors.append({
+                    "file": path.name,
+                    "code": "source.sessions.entry_not_an_object",
+                    "params": {"file": path.name, "index": index},
+                })
                 continue
             first = _iso_moment(raw.get("firstActivity"))
             last = _iso_moment(raw.get("lastActivity"))
@@ -423,6 +430,11 @@ def load_blocks(directory: Path) -> dict:
         count = 0
         for index, raw in enumerate(entries):
             if not isinstance(raw, dict):
+                errors.append({
+                    "file": path.name,
+                    "code": "source.blocks.entry_not_an_object",
+                    "params": {"file": path.name, "index": index},
+                })
                 continue
             start = _iso_moment(raw.get("startTime"))
             block_id = raw.get("id")

@@ -130,8 +130,16 @@ def load_config(config_path: Path) -> tuple[dict, list[str]]:
         )
         config["server"]["port"] = DEFAULT_CONFIG["server"]["port"]
 
-    if not isinstance(config["server"]["open_browser"], bool):
-        config["server"]["open_browser"] = bool(config["server"]["open_browser"])
+    open_browser = config["server"]["open_browser"]
+    if not isinstance(open_browser, bool):
+        # No bool() conversion: bool("false") is True. Same handling as an
+        # invalid port, the default plus a note on the console.
+        notes.append(
+            f"HINWEIS: [server].open_browser = {open_browser!r} ist kein "
+            f"Wahrheitswert (true/false), verwende "
+            f"{str(DEFAULT_CONFIG['server']['open_browser']).lower()}."
+        )
+        config["server"]["open_browser"] = DEFAULT_CONFIG["server"]["open_browser"]
 
     return config, notes
 

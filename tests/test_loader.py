@@ -423,14 +423,24 @@ class DefaultDataDirectoryTests(unittest.TestCase):
 
 
 class ConfigEdgeTests(TempDirCase):
-    def test_non_bool_open_browser_is_coerced(self):
+    def test_non_bool_open_browser_falls_back_with_note(self):
+        # bool("false") is True, so a quoted value must not be converted; it
+        # is handled like an invalid port: default plus a note.
         path = self.tmp / "config.toml"
-        path.write_text("[server]\nopen_browser = 0\n", encoding="utf-8")
-        config, _ = loader.load_config(path)
+        for raw in ('"false"', "0", '"no"'):
+            with self.subTest(value=raw):
+                path.write_text(f"[server]\nopen_browser = {raw}\n", encoding="utf-8")
+                config, notes = loader.load_config(path)
+                self.assertIs(config["server"]["open_browser"],
+                              loader.DEFAULT_CONFIG["server"]["open_browser"])
+                self.assertTrue(any("open_browser" in note for note in notes), notes)
+
+    def test_bool_open_browser_is_kept_without_note(self):
+        path = self.tmp / "config.toml"
+        path.write_text("[server]\nopen_browser = false\n", encoding="utf-8")
+        config, notes = loader.load_config(path)
         self.assertIs(config["server"]["open_browser"], False)
-        path.write_text("[server]\nopen_browser = 1\n", encoding="utf-8")
-        config, _ = loader.load_config(path)
-        self.assertIs(config["server"]["open_browser"], True)
+        self.assertFalse(any("open_browser" in note for note in notes), notes)
 
     def test_unreadable_config_is_config_error(self):
         path = self.tmp / "config.toml"

@@ -15,6 +15,24 @@ versioning according to [SemVer](https://semver.org/).
   empty export over an existing file is still rejected. Existing
   installations get the fix with `./install.sh --force` (`install.cmd
   --force` on Windows).
+- The agent split chart in the overview now follows the measure switch.
+  Before, switching between cost and tokens redrew every other chart but
+  left the agent split on the old measure, with the old axis label, until
+  the next filter change reloaded the metrics. The chart is now redrawn
+  together with the other charts, also on a colour scheme change and when
+  returning to the overview tab.
+- A quoted `open_browser = "false"` in `config.toml` no longer opens the
+  browser. Before, any value that was not `true` or `false` was converted
+  without a word, and every non-empty text counted as yes. Such a value is
+  now treated like an invalid `port`: the dashboard uses the default and
+  names the setting in a note at startup.
+- An entry in a `sessions/` or `blocks/` week file that is not a JSON
+  object is now reported as an error in the status details. Before, such
+  an entry was skipped without a message, so a damaged export looked
+  complete while sessions or blocks were missing. The message names the
+  file and the position of the entry
+  (`source.sessions.entry_not_an_object`,
+  `source.blocks.entry_not_an_object`).
 
 ## [1.2.0] - 2026-11-01
 

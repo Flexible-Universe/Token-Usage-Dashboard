@@ -1044,7 +1044,7 @@ class SessionEdgeTests(unittest.TestCase):
             [("source.sessions.bad_entry", 0), ("source.sessions.bad_entry", 1)])
         self.assertEqual(result["files"][0]["rows"], 1)
 
-    def test_non_object_entry_does_not_become_a_row(self):
+    def test_non_object_entry_is_reported_and_not_a_row(self):
         with TemporaryDirectory() as tmp:
             bd = [breakdown("claude-opus-5", 1, 2, 3, 4, 1.0)]
             write_week(Path(tmp), "sessions", "2026-W36", "sessions", [
@@ -1054,6 +1054,12 @@ class SessionEdgeTests(unittest.TestCase):
             ])
             result = sources.load_sessions(Path(tmp))
         self.assertEqual([r["sessionId"] for r in result["rows"]], ["gut"])
+        self.assertEqual(result["errors"], [{
+            "file": "2026-W36.json",
+            "code": "source.sessions.entry_not_an_object",
+            "params": {"file": "2026-W36.json", "index": 0},
+        }])
+        self.assertEqual(result["files"][0]["rows"], 1)
 
     def test_broken_week_file_is_reported_and_not_accepted(self):
         with TemporaryDirectory() as tmp:
@@ -1078,7 +1084,10 @@ class BlockEdgeTests(unittest.TestCase):
                          [LoadBlocksTests.BLOCK["id"]])
         self.assertEqual(
             [(e["code"], e["params"]["index"]) for e in result["errors"]],
-            [("source.blocks.bad_entry", 0), ("source.blocks.bad_entry", 1)])
+            [("source.blocks.bad_entry", 0), ("source.blocks.bad_entry", 1),
+             ("source.blocks.entry_not_an_object", 2)])
+        self.assertEqual(result["errors"][2]["params"],
+                         {"file": "2026-W36.json", "index": 2})
 
     def test_missing_token_counts_and_end_give_zero_and_no_duration(self):
         with TemporaryDirectory() as tmp:

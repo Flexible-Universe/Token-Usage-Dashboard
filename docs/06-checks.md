@@ -41,7 +41,9 @@ frontend looks the key up in the active catalogue (`static/i18n/de.js` or
 | `source.projects.bad_date` | `file`, `project`, `index` | `error` | `sources.py` |
 | `source.week.field_missing` | `file`, `field` | `error` | `sources.py` |
 | `source.sessions.bad_entry` | `file`, `index` | `error` | `sources.py` |
+| `source.sessions.entry_not_an_object` | `file`, `index` | `error` | `sources.py` |
 | `source.blocks.bad_entry` | `file`, `index` | `error` | `sources.py` |
+| `source.blocks.entry_not_an_object` | `file`, `index` | `error` | `sources.py` |
 | `source.rtk.days_missing` | `file` | `error` | `sources.py` |
 | `source.rtk.bad_date` | `file`, `index` | `error` | `sources.py` |
 | `check.projects.cost_mismatch` | `summed`, `total` | `warn` | `sources.py` |

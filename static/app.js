@@ -1762,7 +1762,7 @@ function renderMetrics() {
   renderModelTable(m);
   renderMonthTable(m);
   renderTopDays(m);
-  renderAgents(m);
+  renderAgentsNote(m);
   renderCharts(m);
 }
 
@@ -1972,6 +1972,9 @@ function renderCharts(m) {
   renderPareto(m);
   renderTimeline(m);
   renderReload(m);
+  // The agent split follows the measure switch like every other chart, so it
+  // is drawn here and not only on a metrics load.
+  renderAgents(m);
 }
 
 function renderCumulative(m) {
@@ -2213,7 +2216,7 @@ function renderReload(m) {
   });
 }
 
-function renderAgents(m) {
+function renderAgentsNote(m) {
   const split = m.agentSplit;
   const note = document.getElementById('agents-note');
   if (split.firstAgentsDate) {
@@ -2221,8 +2224,10 @@ function renderAgents(m) {
   } else {
     note.textContent = t('ui.overview.agents.note.derived');
   }
+}
 
-  if (!HAS_CHARTS) return;
+function renderAgents(m) {
+  const split = m.agentSplit;
   const base = chartBase();
   const key = state.measure === 'cost' ? 'cost' : 'tokens';
   mount('chart-agents', {

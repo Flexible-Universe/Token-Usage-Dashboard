@@ -193,7 +193,7 @@ test('agents note names the first day of real agent data', () => {
   assert.equal(frontend.element('agents-note').textContent, 'ui.overview.agents.note.from');
   const derived = loadFrontend();
   run(derived, 'state').metrics = metricsPayload('2026-09-01');
-  run(derived, 'renderAgents(state.metrics)');
+  run(derived, 'renderAgentsNote(state.metrics)');
   assert.equal(derived.element('agents-note').textContent, 'ui.overview.agents.note.derived');
 });
 

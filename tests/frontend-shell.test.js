@@ -195,9 +195,7 @@ test('a colour scheme change redraws the overview charts', async () => {
   assert.ok(frontend.charts.some((chart) => canvas(chart) === cumulative && !chart.destroyed));
 });
 
-// renderCharts leaves out renderAgents, so the agent split keeps the old
-// measure until the next metrics load. Kept as todo until app.js is fixed.
-test('the measure switch redraws the agent split chart', { todo: 'agents chart ignores the measure switch' }, async () => {
+test('the measure switch redraws the agent split chart', async () => {
   const frontend = loadFrontend('', { charts: true });
   answer(frontend.responses.find((r) => r.url === '/api/data'), dataPayload());
   await settle();
