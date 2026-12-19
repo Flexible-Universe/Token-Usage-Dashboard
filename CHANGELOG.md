@@ -21,11 +21,12 @@ versioning according to [SemVer](https://semver.org/).
   the next filter change reloaded the metrics. The chart is now redrawn
   together with the other charts, also on a colour scheme change and when
   returning to the overview tab.
-- A quoted `open_browser = "false"` in `config.toml` no longer opens the
-  browser. Before, any value that was not `true` or `false` was converted
-  without a word, and every non-empty text counted as yes. Such a value is
-  now treated like an invalid `port`: the dashboard uses the default and
-  names the setting in a note at startup.
+- A value for `open_browser` in `config.toml` that is not `true` or `false`
+  is no longer converted silently. Before, a quoted value such as
+  `"false"` counted as yes without a word, because every non-empty text
+  did. Such a value is now treated like an invalid `port`: the dashboard
+  uses the default `true` and names the setting in a note at startup. To
+  keep the browser closed, write `open_browser = false` without quotes.
 - An entry in a `sessions/` or `blocks/` week file that is not a JSON
   object is now reported as an error in the status details. Before, such
   an entry was skipped without a message, so a damaged export looked
