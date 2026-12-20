@@ -86,7 +86,7 @@ whoever edits `config.toml` ever sees it). `HEAD` is mapped onto `GET`.
 
 | Endpoint | Contents | `reload` | `from`/`to` | `models` |
 |---|---|---|---|---|
-| `GET /api/data` | raw data, file list, models, months, period, health, runtime | yes | — | — |
+| `GET /api/data` | raw data, file list, models, months, period, health, runtime, app, defaultPeriod | yes | — | — |
 | `GET /api/metrics` | all metrics of the overview | yes | yes | yes |
 | `GET /api/health` | the health block only | yes | — | — |
 | `GET /api/projects` | metrics per project | yes | yes | yes |
@@ -106,6 +106,11 @@ source knows nothing about models. Both report this in the field
 "windows": <true on Windows>}`. The frontend needs it for one thing only: the
 call that closes a weekly export gap names the interpreter and is written for
 the host's shell, POSIX or PowerShell (see [chapter 6](06-checks.md)).
+
+`defaultPeriod` in `/api/data` is the value of `[dashboard].default_period`
+from `config.toml`: `"all"`, `"last3"`, `"last6"` or `"last9"`. The server
+checks it at start; any other value is replaced by `"all"` with a note at
+startup. The backend only passes it on, the frontend resolves it.
 
 `app` in `/api/data` is `{"version": <string or null>, "release": <bool>,
 "commit": <7-character hash or null>}`. `version.detect` determines it once at
@@ -132,6 +137,11 @@ directory = "~/Library/Application Support/Claude-Code-Usage"
 host = "127.0.0.1"
 port = 8000
 open_browser = true
+
+[dashboard]
+# Zeitraum beim Start: all = alle Daten; last3, last6, last9 = die letzten
+# 3, 6 oder 9 Kalendermonate einschliesslich des laufenden Monats.
+default_period = "all"
 ```
 
 The default `directory` depends on the platform: the path above on macOS,

@@ -119,6 +119,23 @@ class ServerCase(unittest.TestCase):
             thread.join(timeout=5)
         self.assertEqual(payload["app"], given)
 
+    def test_api_data_default_period_is_all_without_setting(self):
+        payload = get(self.base + "/api/data")
+        self.assertEqual(payload["defaultPeriod"], "all")
+
+    def test_build_server_serves_given_default_period(self):
+        server = app.build_server(self.tmp, "127.0.0.1", 0,
+                                  default_period="last6")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            payload = get(f"http://127.0.0.1:{server.server_port}/api/data")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        self.assertEqual(payload["defaultPeriod"], "last6")
+
     def test_api_health(self):
         payload = get(self.base + "/api/health")
         self.assertTrue(payload["ok"])

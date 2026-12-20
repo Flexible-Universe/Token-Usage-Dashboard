@@ -442,6 +442,45 @@ class ConfigEdgeTests(TempDirCase):
         self.assertIs(config["server"]["open_browser"], False)
         self.assertFalse(any("open_browser" in note for note in notes), notes)
 
+    def test_valid_default_period_is_kept_without_note(self):
+        path = self.tmp / "config.toml"
+        for value in loader.DEFAULT_PERIODS:
+            with self.subTest(value=value):
+                path.write_text(f'[dashboard]\ndefault_period = "{value}"\n', encoding="utf-8")
+                config, notes = loader.load_config(path)
+                self.assertEqual(config["dashboard"]["default_period"], value)
+                self.assertFalse(any("default_period" in n for n in notes), notes)
+
+    def test_invalid_default_period_falls_back_with_note(self):
+        path = self.tmp / "config.toml"
+        for raw in ('"last12"', "6", "true", '"Last6"', '"6"'):
+            with self.subTest(value=raw):
+                path.write_text(f"[dashboard]\ndefault_period = {raw}\n", encoding="utf-8")
+                config, notes = loader.load_config(path)
+                self.assertEqual(config["dashboard"]["default_period"], "all")
+                self.assertEqual(sum("default_period" in n for n in notes), 1, notes)
+
+    def test_missing_dashboard_section_defaults_to_all(self):
+        path = self.tmp / "config.toml"
+        path.write_text("[server]\nport = 8123\n", encoding="utf-8")
+        config, notes = loader.load_config(path)
+        self.assertEqual(config["dashboard"]["default_period"], "all")
+        self.assertFalse(any("dashboard" in n for n in notes), notes)
+
+    def test_dashboard_section_that_is_no_table_gives_section_note(self):
+        path = self.tmp / "config.toml"
+        path.write_text("dashboard = 1\n", encoding="utf-8")
+        config, notes = loader.load_config(path)
+        self.assertEqual(config["dashboard"]["default_period"], "all")
+        self.assertTrue(any("[dashboard]" in n for n in notes), notes)
+
+    def test_default_config_text_loads_as_all(self):
+        path = self.tmp / "config.toml"
+        path.write_text(loader.DEFAULT_CONFIG_TEXT, encoding="utf-8")
+        config, notes = loader.load_config(path)
+        self.assertEqual(config["dashboard"]["default_period"], "all")
+        self.assertFalse(any("default_period" in n for n in notes), notes)
+
     def test_unreadable_config_is_config_error(self):
         path = self.tmp / "config.toml"
         path.mkdir()

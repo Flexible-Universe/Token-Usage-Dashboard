@@ -197,9 +197,32 @@ function apiQuery(reload, extra) {
   return query ? '?' + query : '';
 }
 
+// Relative periods: "last N months" counts the current month as the first.
+const RELATIVE_PERIODS = new Set(['last3', 'last6', 'last9']);
+
+function relativeMonths(period) {
+  return RELATIVE_PERIODS.has(period) ? Number(period.slice(4)) : 0;
+}
+
+// Local ISO date. today is passed in so tests need no faked Date.
+function lastMonthsRange(count, today) {
+  const pad = (value) => String(value).padStart(2, '0');
+  // Day 1 on purpose: constructing with the current day 31 would overflow
+  // into the next month when the target month is shorter.
+  const start = new Date(today.getFullYear(), today.getMonth() - (count - 1), 1);
+  return {
+    from: `${start.getFullYear()}-${pad(start.getMonth() + 1)}-01`,
+    to: `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`
+  };
+}
+
 function activeRange() {
   if (state.period === 'all') return { from: '', to: '' };
   if (state.period === 'custom') return { from: state.from, to: state.to };
+  // Resolved on every call, not from state.from/to: a page left open past
+  // midnight must move its upper bound along.
+  const months = relativeMonths(state.period);
+  if (months) return lastMonthsRange(months, new Date());
   return monthRange(state.period);
 }
 
@@ -382,7 +405,8 @@ function parseViewHash(hash) {
   const sort = parseSessionsSort(decoded('sort'));
   const pageText = decoded('page');
   const pageOk = isValidPage(pageText);
-  const periodOk = period === 'all' || period === 'custom' || MONTH_PATTERN.test(period || '');
+  const periodOk = period === 'all' || period === 'custom'
+    || RELATIVE_PERIODS.has(period) || MONTH_PATTERN.test(period || '');
   const fromOk = Boolean(from && isIsoDate(from));
   const toOk = Boolean(to && isIsoDate(to));
   // Insertion order is the order of the warnings.
@@ -405,7 +429,8 @@ function parseViewHash(hash) {
       page: pageOk ? Number(pageText) : SESSIONS_DEFAULT_VIEW.page
     },
     tab: valid.tab ? tab : TABS[0],
-    period: periodOk ? period : 'all',
+    // null lets resolveView apply the configured default.
+    period: periodOk ? period : null,
     from: fromOk ? from : '',
     to: toOk ? to : '',
     measure: valid.measure ? measure : MEASURES[0],
@@ -416,9 +441,15 @@ function parseViewHash(hash) {
 
 // Checks a parsed hash against the loaded data. fallbacks lists what had to
 // be replaced, so the caller can warn and rewrite a cleaned address.
+function defaultPeriodOf(data) {
+  const wanted = data?.defaultPeriod;
+  return wanted === 'all' || RELATIVE_PERIODS.has(wanted) ? wanted : 'all';
+}
+
 function resolveView(raw, data) {
   const fallbacks = [...(raw.invalid || [])];
-  let period = raw.period;
+  const standard = defaultPeriodOf(data);
+  let period = raw.period === null ? standard : raw.period;
   let from = '';
   let to = '';
   if (period === 'custom') {
@@ -426,13 +457,13 @@ function resolveView(raw, data) {
       from = raw.from;
       to = raw.to;
     } else {
-      period = 'all';
+      period = standard;
       // One note for the range, not one more per broken date.
       fallbacks.splice(0, fallbacks.length,
         ...fallbacks.filter((key) => key !== 'from' && key !== 'to'), 'range');
     }
-  } else if (period !== 'all' && !data.months.includes(period)) {
-    period = 'all';
+  } else if (period !== 'all' && !relativeMonths(period) && !data.months.includes(period)) {
+    period = standard;
     fallbacks.push('period');
   }
   let models;
@@ -455,10 +486,11 @@ function resolveView(raw, data) {
 }
 
 // Defaults are left out, so the default view has no hash at all.
-function formatViewHash(view, allModels, sessionsView = SESSIONS_DEFAULT_VIEW) {
+function formatViewHash(view, allModels, sessionsView = SESSIONS_DEFAULT_VIEW,
+  defaultPeriod = 'all') {
   const parts = [];
   if (view.tab !== TABS[0]) parts.push('tab=' + encodeURIComponent(view.tab));
-  if (view.period !== 'all') parts.push('period=' + encodeURIComponent(view.period));
+  if (view.period !== defaultPeriod) parts.push('period=' + encodeURIComponent(view.period));
   if (view.period === 'custom') {
     parts.push('from=' + encodeURIComponent(view.from), 'to=' + encodeURIComponent(view.to));
   }
@@ -505,7 +537,8 @@ function syncHash(mode) {
   // Before /api/data there is no model list to compare against; the
   // replace at the end of loadAll writes the hash then.
   if (!state.data) return;
-  const hash = formatViewHash(currentView(), state.data.models, state.sessionsView);
+  const hash = formatViewHash(currentView(), state.data.models, state.sessionsView,
+    defaultPeriodOf(state.data));
   if (hash === location.hash) {
     appliedHash = hash;
     return;
@@ -1680,9 +1713,12 @@ function buildPeriodOptions(data) {
   select.innerHTML = '';
   const all = new Option(t('ui.filter.period.all'), 'all');
   select.add(all);
+  RELATIVE_PERIODS.forEach((period) => {
+    select.add(new Option(t('ui.filter.period.' + period), period));
+  });
   data.months.forEach((month) => select.add(new Option(formatMonth(month), month)));
   select.add(new Option(t('ui.filter.period.custom'), 'custom'));
-  select.value = [...select.options].some((o) => o.value === previous) ? previous : 'all';
+  select.value = [...select.options].some((o) => o.value === previous) ? previous : defaultPeriodOf(data);
 
   // The bounds must also admit the default range, otherwise the inputs
   // would show it as invalid while the data ends earlier than today.
@@ -1708,7 +1744,11 @@ function buildPeriodOptions(data) {
 // state.to hold that span too; activeRange reads them only for "custom".
 function applyPeriod(period, data = state.data) {
   state.period = period;
-  const shown = period === 'all' || period === 'custom' ? defaultRange(data) : monthRange(period);
+  const months = relativeMonths(period);
+  let shown;
+  if (period === 'all' || period === 'custom') shown = defaultRange(data);
+  else if (months) shown = lastMonthsRange(months, new Date());
+  else shown = monthRange(period);
   state.from = shown.from;
   state.to = shown.to;
   document.getElementById('date-from').value = shown.from;

@@ -66,7 +66,7 @@ test('the page load fills header, files, filters and the overview', async () => 
   assert.equal(el('reload').textContent, 'ui.app.reload');
   assert.equal(el('last-load').textContent, 'ui.app.laststate');
   assert.equal(el('export-state').className, 'export-state ok');
-  assert.deepEqual(el('period').options.map((o) => o.value), ['all', '2026-08', '2026-09', 'custom']);
+  assert.deepEqual(el('period').options.map((o) => o.value), ['all', 'last3', 'last6', 'last9', '2026-08', '2026-09', 'custom']);
   assert.equal(el('date-from').min, '2026-08-01');
   assert.equal(el('date-from').disabled, true);
   const labels = elementChildren(el('model-filter'));

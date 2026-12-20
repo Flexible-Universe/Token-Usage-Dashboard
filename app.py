@@ -270,6 +270,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 # and is written for the host's shell.
                 "runtime": {"python": sys.executable, "windows": os.name == "nt"},
                 "app": self.app_info,
+                "defaultPeriod": self.default_period,
             }
         )
 
@@ -370,12 +371,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def build_server(directory: Path, host: str, port: int,
-                 app_info: dict | None = None) -> ThreadingHTTPServer:
+                 app_info: dict | None = None,
+                 default_period: str = "all") -> ThreadingHTTPServer:
     if app_info is None:
         # Tests build the server directly; warnings matter only at startup.
         app_info, _ = version.detect(BASE_DIR)
     handler = type("BoundHandler", (DashboardHandler,),
-                   {"store": DataStore(directory), "app_info": app_info})
+                   {"store": DataStore(directory), "app_info": app_info,
+                    "default_period": default_period})
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server
@@ -406,7 +409,9 @@ def main() -> int:
     port = int(config["server"]["port"])
 
     try:
-        server = build_server(directory, host, port, app_info)
+        server = build_server(
+            directory, host, port, app_info,
+            default_period=config["dashboard"]["default_period"])
     except OSError as exc:
         print(f"FEHLER: Server konnte nicht auf {host}:{port} starten: {exc}",
               file=sys.stderr)

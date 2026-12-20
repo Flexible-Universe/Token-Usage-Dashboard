@@ -5,6 +5,18 @@ versioning according to [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The period filter offers "Last 3 months", "Last 6 months" and "Last 9
+  months". They count calendar months including the current one and end
+  today.
+- `default_period` in the new `[dashboard]` section of `config.toml` sets
+  the period shown on start: `all` (default), `last3`, `last6` or `last9`.
+  A `period=` in the address takes precedence, so reloading the page keeps
+  the period you chose; an address without a valid `period=` falls back
+  to `default_period`. An invalid `default_period` is replaced by `all`
+  with a note at startup.
+
 ### Fixed
 
 - The daily export no longer fails on the 1st of a month just because

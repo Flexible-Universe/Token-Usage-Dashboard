@@ -110,6 +110,11 @@ directory = "~/Library/Application Support/Claude-Code-Usage"
 host = "127.0.0.1"
 port = 8000
 open_browser = true
+
+[dashboard]
+# Zeitraum beim Start: all = alle Daten; last3, last6, last9 = die letzten
+# 3, 6 oder 9 Kalendermonate einschliesslich des laufenden Monats.
+default_period = "all"
 ```
 
 That is the macOS default. On Linux the data directory defaults to

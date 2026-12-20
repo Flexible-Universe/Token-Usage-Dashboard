@@ -43,8 +43,16 @@ the German habit.
 
 ## Filters
 
-**Period.** A select field with "Alle Monate" (all months), one entry per
-month present, and "Freier Datumsbereich" (custom date range). The two date
+**Period.** A select field with "Alle Monate" (all months), "Letzte 3 / 6 /
+9 Monate" (last 3, 6 or 9 months), one entry per month present, and
+"Freier Datumsbereich" (custom date range). The last N months are calendar
+months: they start on the 1st of the month N-1 months back and end today, so
+the current month counts as the first. The bounds are resolved on every
+request, so a page left open past midnight moves its upper bound along. The
+period shown on start is `default_period` from `config.toml`, delivered as
+`defaultPeriod` in `/api/data`; a `period=` in the address takes precedence.
+Where the data starts later than the chosen period, the range simply shows the
+gap. The two date
 fields remain visible but are enabled only for the custom range. Their bounds
 are set to the range of data present.
 

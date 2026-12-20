@@ -78,7 +78,13 @@ DEFAULT_CONFIG = {
         "port": 8000,
         "open_browser": True,
     },
+    "dashboard": {
+        "default_period": "all",
+    },
 }
+
+# Accepted values of [dashboard].default_period; matched case-sensitively.
+DEFAULT_PERIODS = ("all", "last3", "last6", "last9")
 
 DEFAULT_CONFIG_TEXT = f"""[data]
 directory = {toml_string(DEFAULT_CONFIG["data"]["directory"])}
@@ -87,6 +93,11 @@ directory = {toml_string(DEFAULT_CONFIG["data"]["directory"])}
 host = "127.0.0.1"
 port = 8000
 open_browser = true
+
+[dashboard]
+# Zeitraum beim Start: all = alle Daten; last3, last6, last9 = die letzten
+# 3, 6 oder 9 Kalendermonate einschliesslich des laufenden Monats.
+default_period = "all"
 """
 
 COST_TOLERANCE = 0.01
@@ -141,6 +152,15 @@ def load_config(config_path: Path) -> tuple[dict, list[str]]:
         )
         config["server"]["open_browser"] = DEFAULT_CONFIG["server"]["open_browser"]
 
+    default_period = config["dashboard"]["default_period"]
+    if not isinstance(default_period, str) or default_period not in DEFAULT_PERIODS:
+        notes.append(
+            f"HINWEIS: [dashboard].default_period = {default_period!r} ist "
+            f"ungueltig (erlaubt: {', '.join(DEFAULT_PERIODS)}), verwende "
+            f"{DEFAULT_CONFIG['dashboard']['default_period']}."
+        )
+        config["dashboard"]["default_period"] = DEFAULT_CONFIG["dashboard"]["default_period"]
+
     return config, notes
 
 
@@ -167,8 +187,9 @@ def _merge_with_defaults(raw: dict, config_path: Path, notes: list[str]) -> dict
     config = {
         "data": dict(DEFAULT_CONFIG["data"]),
         "server": dict(DEFAULT_CONFIG["server"]),
+        "dashboard": dict(DEFAULT_CONFIG["dashboard"]),
     }
-    for section in ("data", "server"):
+    for section in ("data", "server", "dashboard"):
         values = raw.get(section)
         if values is None:
             continue

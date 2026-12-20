@@ -355,6 +355,11 @@ directory = "~/Library/Application Support/Claude-Code-Usage"
 host = "127.0.0.1"
 port = 8000
 open_browser = true
+
+[dashboard]
+# Zeitraum beim Start: all = alle Daten; last3, last6, last9 = die letzten
+# 3, 6 oder 9 Kalendermonate einschliesslich des laufenden Monats.
+default_period = "all"
 ```
 
 That is the macOS form. On Linux the default is
@@ -384,6 +389,11 @@ Beenden mit Strg+C
 ```
 
 With `open_browser = true`, the browser opens by itself after a short delay.
+
+`default_period` in `[dashboard]` sets the period shown on start: `all` for
+all data, or `last3`, `last6`, `last9` for the last 3, 6 or 9 calendar months
+including the current one. Any other value is replaced by `all` with a note
+at startup. A `period=` in the address takes precedence.
 
 ### 5. Tests (recommended)
 
